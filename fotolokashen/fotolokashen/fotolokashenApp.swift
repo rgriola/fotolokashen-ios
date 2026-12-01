@@ -87,7 +87,9 @@ struct AppRootView: View {
         let _ = LaunchTimer.mark("AppRootView.body evaluated")
         #endif
         Group {
-            if authService.isAuthenticated {
+            if authService.isRestoringInitialSession {
+                SessionRestorationView()
+            } else if authService.isAuthenticated {
                 AuthenticatedRootView()
             } else {
                 NavigationStack {
@@ -96,8 +98,12 @@ struct AppRootView: View {
                 }
             }
         }
+        .onChange(of: hasSignedInSession, initial: true) { _, signedIn in
+            // A link may have arrived before restoration determined the session.
+            if signedIn { clearPendingLoginLinks() }
+        }
         .onOpenURL { url in
-            if !deepLinkManager.handleURL(url) {
+            if !handleDeepLink(url) {
                 if url.scheme == "fotolokashen" {
                     Task {
                         await authService.handleExternalCallback(url: url)
@@ -107,7 +113,7 @@ struct AppRootView: View {
         }
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
             guard let url = activity.webpageURL else { return }
-            _ = deepLinkManager.handleURL(url)
+            _ = handleDeepLink(url)
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
@@ -126,6 +132,23 @@ struct AppRootView: View {
                 authService.checkAuthStatus()
             }
         }
+    }
+
+    private var hasSignedInSession: Bool {
+        !authService.isRestoringInitialSession && authService.isAuthenticated
+    }
+
+    private func handleDeepLink(_ url: URL) -> Bool {
+        guard deepLinkManager.handleURL(url) else { return false }
+        // Consume login-only events at delivery, before a later logout can replay them.
+        if hasSignedInSession { clearPendingLoginLinks() }
+        return true
+    }
+
+    private func clearPendingLoginLinks() {
+        deepLinkManager.emailVerified = false
+        deepLinkManager.autoLoginToken = nil
+        deepLinkManager.passwordResetComplete = false
     }
 }
 
