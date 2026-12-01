@@ -84,13 +84,17 @@ struct CameraZoomPill: View {
         let diameter = max(44, CameraHUD.scaled(44, relativeTo: .footnote, at: dynamicTypeSize))
         Button(action: action) {
             Text(zoomLabel)
-                .font(.system(.footnote, design: .monospaced, weight: .semibold))
+                .font(
+                    .system(.footnote, design: .monospaced, weight: .semibold)
+                    )
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .dynamicTypeSize(...CameraHUD.maxDynamicTypeSize)
                 .foregroundStyle(isZoomed ? Color.yellow : Color.white)
                 .frame(width: diameter, height: diameter)
-                .background(Color.black.opacity(0.5))
+                .background(
+                    Color.black.opacity(0.5)
+                    )
                 .clipShape(Circle())
         }
         .accessibilityLabel("Zoom")

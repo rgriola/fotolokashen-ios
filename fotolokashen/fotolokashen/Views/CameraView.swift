@@ -340,7 +340,7 @@ struct CameraView: View {
         case .auto: "Auto"
         case .on: "On"
         case .off: "Off"
-        @unknown default: "Auto"
+        @unknown default: "Off"
         }
     }
 
