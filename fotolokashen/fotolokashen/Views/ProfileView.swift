@@ -28,52 +28,107 @@ struct ProfileView: View {
                     NavigationLink {
                         AccountSecurityView()
                     } label: {
-                        Label("Account & Security", systemImage: AppIcons.lockShieldFill)
+                        Label {
+                            Text("Account & Security")
+                                .foregroundStyle(Color.primary)
+                        } icon: {
+                            Image(systemName: AppIcons.lockShieldFill)
+                                .foregroundStyle(Color.profileIcon)
+                                .accessibilityHidden(true)
+                        }
                     }
 
                     NavigationLink {
                         PrivacySettingsView()
                     } label: {
-                        Label("Privacy Settings", systemImage: AppIcons.eyeSlashFill)
+                        Label {
+                            Text("Privacy Settings")
+                                .foregroundStyle(Color.primary)
+                        } icon: {
+                            Image(systemName: AppIcons.eyeSlashFill)
+                                .foregroundStyle(Color.profileIcon)
+                                .accessibilityHidden(true)
+                        }
                     }
 
                     NavigationLink {
                         NotificationPreferencesView()
                     } label: {
-                        Label("Notification Preferences", systemImage: AppIcons.bellFill)
+                        Label {
+                            Text("Notification Preferences")
+                                .foregroundStyle(Color.primary)
+                        } icon: {
+                            Image(systemName: AppIcons.bellFill)
+                                .foregroundStyle(Color.profileIcon)
+                                .accessibilityHidden(true)
+                        }
                     }
 
                     NavigationLink {
                         PreferencesView()
                     } label: {
-                        Label("Preferences", systemImage: AppIcons.gearshapeFill)
+                        Label {
+                            Text("Preferences")
+                                .foregroundStyle(Color.primary)
+                        } icon: {
+                            Image(systemName: AppIcons.gearshapeFill)
+                                .foregroundStyle(Color.profileIcon)
+                                .accessibilityHidden(true)
+                        }
                     }
 
                     NavigationLink {
                         PermissionsView()
                     } label: {
-                        Label("Permissions", systemImage: AppIcons.handRaisedFill)
+                        Label {
+                            Text("Permissions")
+                                .foregroundStyle(Color.primary)
+                        } icon: {
+                            Image(systemName: AppIcons.handRaisedFill)
+                                .foregroundStyle(Color.profileIcon)
+                                .accessibilityHidden(true)
+                        }
                     }
                 }
 
                 // ── Support ───────────────────────────────────────────────
                 Section("Support") {
-                    // Help & FAQ Text (label) appear brand color should be black
                     Link(destination: URL(string: "\(ConfigLoader.shared.backendBaseURL)/help")!) {
-                        Label("Help & FAQ", systemImage: AppIcons.questionmarkCircleFill)
+                        Label {
+                            Text("Help & FAQ")
+                                .foregroundStyle(Color.primary)
+                        } icon: {
+                            Image(systemName: AppIcons.questionmarkCircleFill)
+                                .foregroundStyle(Color.profileIcon)
+                                .accessibilityHidden(true)
+                        }
                     }
 
                     NavigationLink {
                         MemberSupportView()
                             .environment(authService)
                     } label: {
-                        Label("Contact Support", systemImage: AppIcons.envelopeFill)
+                        Label {
+                            Text("Contact Support")
+                                .foregroundStyle(Color.primary)
+                        } icon: {
+                            Image(systemName: AppIcons.envelopeFill)
+                                .foregroundStyle(Color.profileIcon)
+                                .accessibilityHidden(true)
+                        }
                     }
 
                     NavigationLink {
                         AboutView()
                     } label: {
-                        Label("About", systemImage: AppIcons.infoCircleFill)
+                        Label {
+                            Text("About")
+                                .foregroundStyle(Color.primary)
+                        } icon: {
+                            Image(systemName: AppIcons.infoCircleFill)
+                                .foregroundStyle(Color.profileIcon)
+                                .accessibilityHidden(true)
+                        }
                     }
                 }
 

@@ -23,19 +23,38 @@ struct AboutView: View {
             // ── Links ─────────────────────────────────────────────────────
             Section("Legal") {
 
-                // Privacy Policy and Terms of Service Icons appear Black rather than brand color.
                 NavigationLink {
                     LicensesView()
                 } label: {
-                    Label("Licenses & Acknowledgements", systemImage: AppIcons.documentText)
+                    Label {
+                        Text("Licenses & Acknowledgements")
+                            .foregroundStyle(Color.primary)
+                    } icon: {
+                        Image(systemName: AppIcons.documentText)
+                            .foregroundStyle(Color.profileIcon)
+                            .accessibilityHidden(true)
+                    }
                 }
+
                 Link(destination: URL(string: "\(ConfigLoader.shared.backendBaseURL)/privacy-policy")!) {
-                    Label("Privacy Policy", systemImage: AppIcons.handRaisedFill)
-                        .foregroundStyle(Color.primary)
+                    Label {
+                        Text("Privacy Policy")
+                            .foregroundStyle(Color.primary)
+                    } icon: {
+                        Image(systemName: AppIcons.handRaisedFill)
+                            .foregroundStyle(Color.profileIcon)
+                            .accessibilityHidden(true)
+                    }
                 }
                 Link(destination: URL(string: "\(ConfigLoader.shared.backendBaseURL)/terms")!) {
-                    Label("Terms of Service", systemImage: AppIcons.documentTextFill)
-                        .foregroundStyle(Color.primary)
+                    Label {
+                        Text("Terms of Service")
+                            .foregroundStyle(Color.primary)
+                    } icon: {
+                        Image(systemName: AppIcons.documentTextFill)
+                            .foregroundStyle(Color.profileIcon)
+                            .accessibilityHidden(true)
+                    }
                 }
             }
 

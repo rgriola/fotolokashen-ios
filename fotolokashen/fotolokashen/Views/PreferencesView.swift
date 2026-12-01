@@ -18,7 +18,14 @@ struct PreferencesView: View {
         Form {
             Section {
                 HStack {
-                    Label("Language", systemImage: AppIcons.visibilityPublic)
+                    Label {
+                        Text("Language")
+                            .foregroundStyle(Color.primary)
+                    } icon: {
+                        Image(systemName: AppIcons.visibilityPublic)
+                            .foregroundStyle(Color.profileIcon)
+                            .accessibilityHidden(true)
+                    }
                     Spacer()
                     TextField("en", text: $language)
                         .multilineTextAlignment(.trailing)
@@ -28,7 +35,14 @@ struct PreferencesView: View {
                 .onChange(of: language) { _, _ in checkForChanges() }
 
                 HStack {
-                    Label("Timezone", systemImage: AppIcons.clock)
+                    Label {
+                        Text("Timezone")
+                            .foregroundStyle(Color.primary)
+                    } icon: {
+                        Image(systemName: AppIcons.clock)
+                            .foregroundStyle(Color.profileIcon)
+                            .accessibilityHidden(true)
+                    }
                     Spacer()
                     TextField("America/New_York", text: $timezone)
                         .multilineTextAlignment(.trailing)
@@ -38,7 +52,14 @@ struct PreferencesView: View {
                 .onChange(of: timezone) { _, _ in checkForChanges() }
 
                 Toggle(isOn: $emailNotifications) {
-                    Label("Email Notifications", systemImage: AppIcons.envelope)
+                    Label {
+                        Text("Email Notifications")
+                            .foregroundStyle(Color.primary)
+                    } icon: {
+                        Image(systemName: AppIcons.envelope)
+                            .foregroundStyle(Color.profileIcon)
+                            .accessibilityHidden(true)
+                    }
                 }
                 .tint(.brand)
                 .onChange(of: emailNotifications) { _, _ in checkForChanges() }
