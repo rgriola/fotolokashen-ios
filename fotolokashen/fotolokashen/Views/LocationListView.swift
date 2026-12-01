@@ -248,7 +248,9 @@ struct LocationListView: View {
                                         showingDeleteConfirmation = true
                                     } label: {
                                         Label("Delete", systemImage: AppIcons.delete)
+                                        
                                     }
+                                    .tint(Color.destructive)
                                     .disabled(isDeleting)
                                 }
                             }
@@ -289,6 +291,7 @@ struct LocationListView: View {
                             } label: {
                                 Label("Delete", systemImage: AppIcons.delete)
                             }
+                            .tint(Color.destructive)
                             .disabled(isDeleting)
                         }
                     }
