@@ -40,7 +40,243 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
         return APIClient(session: session, baseURL: baseURL)
     }
 
+    private func waitForInitialRestore(_ sut: AuthService) async {
+        guard sut.isRestoringInitialSession else { return }
+        let finished = expectation(description: "Initial credential check finished")
+        let waiter = ObservationWaiter(sut, \.isRestoringInitialSession, fulfilling: finished) { !$0 }
+        defer { waiter.cancel() }
+        await fulfillment(of: [finished], timeout: 2)
+    }
+
+    func testInteractiveAuthBecomesAvailableOnlyAfterEmptyKeychainRestore() async {
+        // Inspect both gates in the same main-actor turn as init, before the
+        // scheduled credential check can run.
+        let sut = AuthService(apiClient: makeStubbedAPIClient())
+        XCTAssertTrue(sut.isRestoringInitialSession)
+        XCTAssertFalse(sut.canStartInteractiveAuth)
+
+        // No suspension between init and any of these calls. Starting a
+        // browser would either set loading or report a presentation failure.
+        sut.startLogin()
+        XCTAssertFalse(sut.isLoading)
+        XCTAssertNil(sut.errorMessage)
+        sut.startRegistration()
+        XCTAssertFalse(sut.isLoading)
+        XCTAssertNil(sut.errorMessage)
+        sut.startForgotPassword()
+        XCTAssertFalse(sut.isLoading)
+        XCTAssertNil(sut.errorMessage)
+
+        await waitForInitialRestore(sut)
+
+        XCTAssertFalse(sut.isRestoringInitialSession)
+        XCTAssertTrue(sut.canStartInteractiveAuth)
+        XCTAssertFalse(sut.isAuthenticated)
+        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 0)
+    }
+
+    func testVerifiedEmailTokenSignsInWithoutAnOAuthAttempt() async {
+        let sut = AuthService(apiClient: makeStubbedAPIClient())
+        await waitForInitialRestore(sut)
+
+        await sut.autoLoginWithToken("stub-verification-token")
+
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/auto-login"])
+        XCTAssertTrue(sut.isAuthenticated)
+        XCTAssertEqual(sut.currentUser?.id, 1)
+        XCTAssertFalse(sut.canStartInteractiveAuth)
+        XCTAssertFalse(sut.isLoading)
+        XCTAssertNil(sut.errorMessage)
+    }
+
+    func testVerificationTokenIsIgnoredWhenAlreadySignedIn() async {
+        let sut = AuthService(apiClient: makeStubbedAPIClient())
+        await waitForInitialRestore(sut)
+        await sut.autoLoginWithToken("first-verification")
+        XCTAssertTrue(sut.isAuthenticated)
+
+        await sut.autoLoginWithToken("another-verification")
+
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/auto-login"])
+        XCTAssertTrue(sut.isAuthenticated)
+        XCTAssertEqual(sut.currentUser?.id, 1)
+        XCTAssertFalse(sut.isLoading)
+        XCTAssertNil(sut.errorMessage)
+    }
+
+    func testLateProfileResponseCannotRepopulateUserAfterCredentialsDisappear() async throws {
+        let sut = AuthService(apiClient: makeStubbedAPIClient())
+        await waitForInitialRestore(sut)
+        await sut.autoLoginWithToken("first-verification")
+
+        let started = expectation(description: "Profile request received")
+        let release = CountingTokenExchangeStub.holdNextResponse(for: "/api/v1/users/me", started: started)
+        async let profile: Void = sut.fetchCurrentUser()
+        await fulfillment(of: [started], timeout: 2)
+
+        // A credential check can sign out locally without any network I/O.
+        // Hold the old successful profile response until that transition ends.
+        do {
+            defer { release.signal() }
+            try KeychainService.shared.clearTokens()
+            let signedOut = expectation(description: "Missing credentials signed the user out")
+            let waiter = ObservationWaiter(sut, \.isAuthenticated, fulfilling: signedOut) { !$0 }
+            defer { waiter.cancel() }
+            sut.checkAuthStatus()
+            await fulfillment(of: [signedOut], timeout: 2)
+            XCTAssertNil(sut.currentUser)
+        }
+
+        await profile
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/auto-login", "/api/v1/users/me"])
+        XCTAssertFalse(sut.isAuthenticated)
+        XCTAssertNil(sut.currentUser)
+    }
+
     #if DEBUG
+    func testRestoredSessionDismissesOwnedBrowserAndKeepsInteractiveAuthClosed() async throws {
+        let response = try JSONDecoder().decode(TokenResponse.self, from: Data(CountingTokenExchangeStub.tokenJSON.utf8))
+        try KeychainService.shared.saveToken(OAuthToken(from: response))
+        let sut = AuthService(apiClient: makeStubbedAPIClient())
+        var dismissals = 0
+        sut.debugSeedCodeVerifierForTesting("restore-verifier", onCancel: { dismissals += 1 })
+
+        // The restore gate opens before /me returns. Observe both milestones
+        // independently, installing the profile waiter before either can fire.
+        let profile = expectation(description: "Restored profile loaded")
+        let waiter = ObservationWaiter(sut, \.currentUser, fulfilling: profile) { $0?.id == 1 }
+        defer { waiter.cancel() }
+        await waitForInitialRestore(sut)
+        await sut.handleExternalCallback(url: callbackURL)
+        await fulfillment(of: [profile], timeout: 2)
+
+        XCTAssertEqual(dismissals, 1)
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/v1/users/me"])
+        XCTAssertTrue(sut.isAuthenticated)
+        XCTAssertEqual(sut.currentUser?.id, 1)
+        XCTAssertFalse(sut.canStartInteractiveAuth)
+        XCTAssertNil(sut.errorMessage)
+    }
+
+    func testNativeCancellationDuringAcceptedExternalExchangeLeavesItInControl() async {
+        let sut = AuthService(apiClient: makeStubbedAPIClient())
+        await waitForInitialRestore(sut)
+        var dismissals = 0
+        let id = sut.debugSeedCodeVerifierForTesting("verifier", onCancel: { dismissals += 1 })
+        let started = expectation(description: "Token exchange received")
+        let release = CountingTokenExchangeStub.holdNextResponse(for: "/api/auth/oauth/token", started: started)
+        let url = callbackURL
+        async let exchange: Void = sut.handleExternalCallback(url: url)
+        await fulfillment(of: [started], timeout: 2)
+
+        await sut.handleWebAuthSessionCompletion(attemptID: id, callbackURL: nil,
+                                                 error: ASWebAuthenticationSessionError(.canceledLogin))
+        XCTAssertTrue(sut.isLoading)
+        XCTAssertFalse(sut.isAuthenticated)
+        XCTAssertFalse(sut.canStartInteractiveAuth)
+        XCTAssertNil(sut.errorMessage)
+
+        release.signal()
+        await exchange
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/oauth/token"])
+        XCTAssertEqual(dismissals, 0, "The system already dismissed the browser")
+        XCTAssertTrue(sut.isAuthenticated)
+        XCTAssertEqual(sut.currentUser?.id, 1)
+        XCTAssertFalse(sut.isLoading)
+        XCTAssertNil(sut.errorMessage)
+    }
+
+    func testInvalidExternalCallbackDismissesBrowserAndAllowsFreshAttempt() async {
+        let sut = AuthService(apiClient: makeStubbedAPIClient())
+        await waitForInitialRestore(sut)
+        var dismissals = 0
+        sut.debugSeedCodeVerifierForTesting("first-verifier", state: "first-state", onCancel: { dismissals += 1 })
+        await sut.handleExternalCallback(url: callbackURL) // Wrong state for the first browser.
+
+        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 0)
+        XCTAssertEqual(dismissals, 1)
+        XCTAssertFalse(sut.isAuthenticated)
+        XCTAssertTrue(sut.canStartInteractiveAuth)
+        XCTAssertEqual(sut.errorMessage, "Unable to verify this sign-in attempt. Please try logging in again.")
+
+        sut.debugSeedCodeVerifierForTesting("fresh-verifier", onCancel: { dismissals += 1 })
+        await sut.handleExternalCallback(url: callbackURL)
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/oauth/token"])
+        XCTAssertEqual(dismissals, 2)
+        XCTAssertTrue(sut.isAuthenticated)
+        XCTAssertFalse(sut.isLoading)
+        XCTAssertNil(sut.errorMessage)
+    }
+
+    func testExternalOAuthSuccessDismissesOwnedBrowserOnce() async {
+        let sut = AuthService(apiClient: makeStubbedAPIClient())
+        await waitForInitialRestore(sut)
+        var dismissals = 0
+        let id = sut.debugSeedCodeVerifierForTesting("test-code-verifier", onCancel: { dismissals += 1 })
+
+        await sut.handleExternalCallback(url: callbackURL)
+        XCTAssertEqual(dismissals, 1)
+        await sut.handleWebAuthSessionCompletion(attemptID: id, callbackURL: nil,
+                                                 error: ASWebAuthenticationSessionError(.canceledLogin))
+
+        XCTAssertEqual(dismissals, 1)
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/oauth/token"])
+        XCTAssertTrue(sut.isAuthenticated)
+        XCTAssertEqual(sut.currentUser?.id, 1)
+        XCTAssertFalse(sut.isLoading)
+        XCTAssertNil(sut.errorMessage)
+    }
+
+    func testVerificationSuccessDismissesOwnedBrowserAndRetiresOAuthAttempt() async {
+        let sut = AuthService(apiClient: makeStubbedAPIClient())
+        await waitForInitialRestore(sut)
+        var dismissals = 0
+        sut.debugSeedCodeVerifierForTesting("test-code-verifier", onCancel: { dismissals += 1 })
+
+        await sut.autoLoginWithToken("stub-verification-token")
+        await sut.handleExternalCallback(url: callbackURL)
+
+        XCTAssertEqual(dismissals, 1)
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/auto-login"])
+        XCTAssertTrue(sut.isAuthenticated)
+        XCTAssertEqual(sut.currentUser?.id, 1)
+        XCTAssertFalse(sut.isLoading)
+        XCTAssertNil(sut.errorMessage)
+    }
+
+    func testRetiredBrowserCannotCancelOrCompleteNewLogin() async {
+        let sut = AuthService(apiClient: makeStubbedAPIClient())
+        await waitForInitialRestore(sut)
+        var oldDismissals = 0
+        let oldID = sut.debugSeedCodeVerifierForTesting("old-verifier", state: "old-state",
+                                                       onCancel: { oldDismissals += 1 })
+        let cancelled = ASWebAuthenticationSessionError(.canceledLogin)
+        // cancel() requests dismissal; its queued OS completion can arrive after the next presentation.
+        sut.retireInteractiveAuth()
+        XCTAssertEqual(oldDismissals, 1)
+        XCTAssertTrue(sut.canStartInteractiveAuth)
+
+        var dismissals = 0
+        let newID = sut.debugSeedCodeVerifierForTesting("new-verifier", onCancel: { dismissals += 1 })
+        sut.isLoading = true // Browser is presented; the DEBUG hook only installs ownership and PKCE.
+        await sut.handleWebAuthSessionCompletion(attemptID: oldID, callbackURL: nil, error: cancelled)
+        XCTAssertTrue(sut.isLoading)
+        // Even a URL valid for the current attempt cannot be delivered by its predecessor.
+        await sut.handleWebAuthSessionCompletion(attemptID: oldID, callbackURL: callbackURL, error: nil)
+
+        XCTAssertTrue(sut.isLoading)
+        XCTAssertFalse(sut.isAuthenticated)
+        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 0)
+        XCTAssertNil(sut.errorMessage)
+        await sut.handleWebAuthSessionCompletion(attemptID: newID, callbackURL: callbackURL, error: nil)
+
+        XCTAssertEqual(dismissals, 0, "A native browser completion is already dismissed by the system")
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/oauth/token"])
+        XCTAssertTrue(sut.isAuthenticated)
+        XCTAssertFalse(sut.isLoading)
+        XCTAssertNil(sut.errorMessage)
+    }
+
     func testDuplicateCallbackForSameCodeSendsOnlyOneTokenRequest() async throws {
         let sut = AuthService(apiClient: makeStubbedAPIClient())
         sut.debugSeedCodeVerifierForTesting("test-code-verifier")
@@ -295,30 +531,44 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
 
 // MARK: - CountingTokenExchangeStub
 
-/// In-memory `URLProtocol` stub that returns a canned successful token
-/// response for `/api/auth/oauth/token`, while counting how many requests
-/// actually reached the network layer. Injected into a dedicated
+/// In-memory `URLProtocol` stub that serves token and current-user fixtures
+/// and records which endpoints were requested. Injected into a dedicated
 /// `URLSession` per test via `APIClient(session:baseURL:)` — no global
 /// `URLProtocol.registerClass` needed.
 final class CountingTokenExchangeStub: URLProtocol {
 
-    private static let count = Mutex(0)
+    private struct ResponseGate: Sendable {
+        let path: String
+        let started: XCTestExpectation
+        let release = DispatchSemaphore(value: 0)
+    }
+
+    private static let nextGate = Mutex<ResponseGate?>(nil)
+    private static let paths = Mutex<[String]>([])
+
+    static func holdNextResponse(for path: String, started: XCTestExpectation) -> DispatchSemaphore {
+        let gate = ResponseGate(path: path, started: started)
+        nextGate.withLock { $0 = gate }
+        return gate.release
+    }
+
+    static var requestPaths: [String] {
+        paths.withLock { $0 }
+    }
 
     static var requestCount: Int {
-        count.withLock { $0 }
+        paths.withLock { $0.count }
     }
 
     static func reset() {
-        count.withLock { $0 = 0 }
+        paths.withLock { $0.removeAll() }
+        nextGate.withLock { $0 = nil }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
-    override func startLoading() {
-        Self.count.withLock { $0 += 1 }
-
-        let json = """
+    static let tokenJSON = """
         {
           "access_token": "stub-access-token",
           "refresh_token": "stub-refresh-token",
@@ -328,6 +578,35 @@ final class CountingTokenExchangeStub: URLProtocol {
           "user": { "id": 1, "email": "user@example.com", "username": "testuser" }
         }
         """
+
+    override func startLoading() {
+        let path = request.url?.path ?? ""
+        Self.paths.withLock { $0.append(path) }
+        let gate = Self.nextGate.withLock { pending -> ResponseGate? in
+            guard pending?.path == path else { return nil }
+            defer { pending = nil }
+            return pending
+        }
+        if let gate {
+            // Only the protocol's loading thread waits. The test drives local
+            // main-actor work (no second request) before releasing the response.
+            gate.started.fulfill()
+            guard gate.release.wait(timeout: .now() + 8) == .success else {
+                XCTFail("Test did not release held response for \(path)")
+                client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+                return
+            }
+        }
+        let json: String
+        switch path {
+        case "/api/auth/oauth/token", "/api/auth/auto-login":
+            json = Self.tokenJSON
+        case "/api/v1/users/me":
+            json = #"{"user":{"id":1,"email":"user@example.com","username":"testuser"}}"#
+        default:
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
 
         let httpResponse = HTTPURLResponse(
             url: request.url!,

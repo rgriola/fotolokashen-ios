@@ -11,7 +11,9 @@ struct ContentView: View {
     
     var body: some View {
         Group {
-            if authService.isAuthenticated {
+            if authService.isRestoringInitialSession {
+                SessionRestorationView()
+            } else if authService.isAuthenticated {
                 LoggedInView()
             } else {
                 NavigationStack {
@@ -20,6 +22,14 @@ struct ContentView: View {
             }
         }
         .errorPresenter()
+    }
+}
+
+struct SessionRestorationView: View {
+    var body: some View {
+        ProgressView("Restoring your session…")
+            .progressViewStyle(.circular)
+            .padding()
     }
 }
 
@@ -62,8 +72,8 @@ struct LoginView: View {
             #endif
         }
         // Auto-login after email verification deep link
-        .onChange(of: deepLinkManager.emailVerified) { _, verified in
-            guard verified else { return }
+        .onChange(of: canHandleVerification, initial: true) { _, ready in
+            guard ready else { return }
             deepLinkManager.emailVerified = false
 
             if let token = deepLinkManager.autoLoginToken {
@@ -92,7 +102,7 @@ struct LoginView: View {
             }
         }
         // Password reset completed via deep link from Safari
-        .onChange(of: deepLinkManager.passwordResetComplete) { _, complete in
+        .onChange(of: deepLinkManager.passwordResetComplete, initial: true) { _, complete in
             if complete {
                 deepLinkManager.passwordResetComplete = false
                 showPasswordResetComplete = true
@@ -146,6 +156,12 @@ struct LoginView: View {
         }
     }
 
+    // Keep a tokenless verification pending until the browser login can actually start.
+    private var canHandleVerification: Bool {
+        deepLinkManager.emailVerified &&
+            (deepLinkManager.autoLoginToken != nil || authService.canStartInteractiveAuth)
+    }
+
     private var loginContent: some View {
         VStack(spacing: 30) {
             if !dynamicTypeSize.isAccessibilitySize {
@@ -197,7 +213,7 @@ struct LoginView: View {
                     .cornerRadius(12)
                     .contentShape(Rectangle())
                 }
-                .disabled(authService.isLoading)
+                .disabled(!authService.canStartInteractiveAuth)
                 .accessibilityLabel("Sign In")
                 .accessibilityValue(authService.isLoading ? Text("Loading") : Text(""))
                 .accessibilityIdentifier("login.signInButton")
@@ -219,7 +235,7 @@ struct LoginView: View {
                         )
                         .contentShape(Rectangle())
                 }
-                .disabled(authService.isLoading)
+                .disabled(!authService.canStartInteractiveAuth)
                 .accessibilityLabel("Create Account")
 
                 Button(action: {
@@ -233,7 +249,7 @@ struct LoginView: View {
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
-                .disabled(authService.isLoading)
+                .disabled(!authService.canStartInteractiveAuth)
 
                 #if DEBUG
                 // Shows which backend the app is hitting, to confirm dev-server connectivity.

@@ -7,6 +7,9 @@ extension AuthService {
     /// Shares the same single-flight refresh as every other caller, so a burst of
     /// concurrent 401s produces exactly one token exchange.
     func refreshAccessTokenForRetry(staleAccessToken: String?) async throws {
+        if let origin = Self.profileRequestGeneration, origin != sessionGeneration {
+            throw CancellationError()
+        }
         // The in-flight dedup in `refreshToken()` only covers overlapping calls. A request
         // that 401s just after a refresh completed would otherwise start a second exchange,
         // superseding the session again. If the Keychain already holds a different token,
@@ -46,17 +49,32 @@ extension AuthService {
     /// Concurrent callers share one request because the server supersedes the previous
     /// `ios` session on every refresh.
     func refreshToken() async throws {
+        guard !isLoggingOut else { throw CancellationError() }
+        let generation = sessionGeneration
+        let task: Task<Void, Error>
         if let existing = refreshTask {
-            return try await existing.value
+            task = existing
+        } else {
+            task = Task {
+                defer {
+                    if generation == sessionGeneration { refreshTask = nil }
+                }
+                try await performTokenRefresh(generation: generation)
+            }
+            refreshTask = task
         }
 
-        let task = Task { try await performTokenRefresh() }
-        refreshTask = task
-        defer { refreshTask = nil }
-        return try await task.value
+        do {
+            try await task.value
+        } catch {
+            guard generation == sessionGeneration else { throw CancellationError() }
+            throw error
+        }
+        guard generation == sessionGeneration else { throw CancellationError() }
     }
 
-    private func performTokenRefresh() async throws {
+    private func performTokenRefresh(generation: UUID) async throws {
+        guard generation == sessionGeneration else { throw CancellationError() }
         guard let refreshToken = try keychainService.getRefreshToken() else {
             throw AuthError.noRefreshToken
         }
@@ -81,6 +99,7 @@ extension AuthService {
             body: refreshRequest,
             authenticated: false
         )
+        guard generation == sessionGeneration else { throw CancellationError() }
 
         #if DEBUG
         if config.enableDebugLogging {
@@ -94,8 +113,18 @@ extension AuthService {
 
     /// Logout user.
     func logout() async {
+        guard !isLoggingOut else { return }
+        advanceSessionGeneration()
+        let generation = sessionGeneration
+        isLoggingOut = true
+        retireInteractiveAuth()
         isLoading = true
-        clearPKCEState()
+        defer {
+            if generation == sessionGeneration {
+                isLoggingOut = false
+                isLoading = false
+            }
+        }
 
         do {
             if let refreshToken = try keychainService.getRefreshToken() {
@@ -109,6 +138,7 @@ extension AuthService {
                     body: revokeRequest,
                     authenticated: false
                 )
+                guard generation == sessionGeneration else { return }
 
                 #if DEBUG
                 if config.enableDebugLogging {
@@ -121,9 +151,9 @@ extension AuthService {
             isAuthenticated = false
             currentUser = nil
         } catch {
+            guard generation == sessionGeneration else { return }
             if error is KeychainAccessFailure {
                 errorMessage = "Unable to access saved credentials. Your session has been preserved."
-                isLoading = false
                 return
             }
             #if DEBUG
@@ -135,7 +165,5 @@ extension AuthService {
             isAuthenticated = false
             currentUser = nil
         }
-
-        isLoading = false
     }
 }

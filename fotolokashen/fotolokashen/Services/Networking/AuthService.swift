@@ -17,6 +17,10 @@ final class AuthService: TokenRefreshing {
     var errorMessage: String?
     var awaitingVerification = false
     var awaitingPasswordReset = false
+    private(set) var isRestoringInitialSession = true
+    var canStartInteractiveAuth: Bool {
+        !isRestoringInitialSession && !isAuthenticated && !isLoading && browserAttempt == nil && verificationID == nil
+    }
     
     // MARK: - Properties
     
@@ -33,22 +37,50 @@ final class AuthService: TokenRefreshing {
     /// Externally delivered OAuth callbacks are ignored when this is false.
     @ObservationIgnored private var isAwaitingOAuthCallback = false
     
-    // ASWebAuthenticationSession (retained to keep the session alive)
-    @ObservationIgnored private var webAuthSession: ASWebAuthenticationSession?
+    // The cancel closure retains the presented session. Its identity survives a
+    // native completion until any resulting code exchange has finished.
+    private struct BrowserAttempt {
+        let id: UUID
+        var cancel: (() -> Void)?
+    }
+    private var browserAttempt: BrowserAttempt?
+    private var verificationID: UUID?
     private let presentationContextProvider = AuthPresentationContextProvider()
 
     // In-flight token refresh, shared by concurrent callers
     @ObservationIgnored var refreshTask: Task<Void, Error>?
+    @ObservationIgnored private(set) var sessionGeneration = UUID()
+    @ObservationIgnored var isLoggingOut = false
+    // APIClient may call back into refresh or synchronously post a 401
+    // notification before getCurrentUser() returns to its caller.
+    @TaskLocal static var profileRequestGeneration: UUID?
+
+    func advanceSessionGeneration() {
+        sessionGeneration = UUID()
+        refreshTask?.cancel()
+        refreshTask = nil
+        if isRestoringInitialSession { isRestoringInitialSession = false }
+    }
 
     #if DEBUG
     /// Test-only hook to seed PKCE state without driving a real
     /// `ASWebAuthenticationSession` through `startLogin()`. Lets unit tests
     /// exercise `handleCallback(url:)` directly. Not intended for production
     /// use — compiled out of Release builds.
-    func debugSeedCodeVerifierForTesting(_ verifier: String, state: String? = "test-oauth-state") {
+    @discardableResult
+    func debugSeedCodeVerifierForTesting(_ verifier: String, state: String? = "test-oauth-state",
+                                         onCancel: @escaping () -> Void = {}) -> UUID {
+        let id = UUID()
+        browserAttempt = BrowserAttempt(id: id, cancel: onCancel)
         self.codeVerifier = verifier
         self.oauthState = state
         self.isAwaitingOAuthCallback = true
+        return id
+    }
+
+    func handleWebAuthSessionCompletion(callbackURL: URL?, error: Error?) async {
+        guard let id = browserAttempt?.id else { return }
+        await handleWebAuthSessionCompletion(attemptID: id, callbackURL: callbackURL, error: error)
     }
 
     /// Test seam for checking the exact authorization URL assembled by login.
@@ -57,11 +89,34 @@ final class AuthService: TokenRefreshing {
     }
     #endif
 
-    func clearPKCEState() {
+    private func clearPKCEState() {
         codeVerifier = nil
         codeChallenge = nil
         oauthState = nil
         isAwaitingOAuthCallback = false
+    }
+
+    /// Retire identities before cancel(): even a queued completion cannot
+    /// mutate the next attempt. Don't reset unrelated loading (e.g. logout).
+    func retireInteractiveAuth() {
+        guard browserAttempt != nil || verificationID != nil else { return }
+        verificationID = nil
+        retireBrowser()
+    }
+
+    private func retireBrowser() {
+        let cancel = browserAttempt?.cancel
+        browserAttempt = nil
+        clearPKCEState()
+        isLoading = verificationID != nil
+        cancel?()
+    }
+
+    private func finishAuthentication(replacingSession: Bool = true) {
+        if replacingSession || !isAuthenticated { advanceSessionGeneration() }
+        if !isAuthenticated { isAuthenticated = true }
+        if browserAttempt != nil || verificationID != nil { errorMessage = nil }
+        retireInteractiveAuth()
     }
     
     // MARK: - Initialization
@@ -72,7 +127,7 @@ final class AuthService: TokenRefreshing {
     ///   the default.
     init(apiClient: APIClient? = nil) {
         self.apiClient = apiClient ?? .shared
-        checkAuthStatus()
+        checkAuthStatus(initial: true)
         setupSessionInvalidationObserver()
         APIClient.setTokenRefresher(self)
         #if DEBUG
@@ -90,9 +145,10 @@ final class AuthService: TokenRefreshing {
             queue: .main
         ) { [weak self] _ in
             guard let self = self else { return }
-            Task { @MainActor [self] in
+            MainActor.assumeIsolated {
                 // Only handle if we think we're authenticated
                 guard self.isAuthenticated else { return }
+                if let origin = Self.profileRequestGeneration, origin != self.sessionGeneration { return }
                 
                 if self.config.enableDebugLogging {
                     #if DEBUG
@@ -101,6 +157,10 @@ final class AuthService: TokenRefreshing {
                 }
                 
                 // Clear tokens and reset state
+                self.advanceSessionGeneration()
+                self.retireInteractiveAuth()
+                self.isLoggingOut = false
+                self.isLoading = false
                 self.isAuthenticated = false
                 self.currentUser = nil
                 try? self.keychainService.clearTokens()
@@ -118,7 +178,15 @@ final class AuthService: TokenRefreshing {
     
     /// Check if user is authenticated
     func checkAuthStatus() {
+        checkAuthStatus(initial: false)
+    }
+
+    private func checkAuthStatus(initial: Bool) {
+        guard !isLoggingOut else { return }
+        let generation = sessionGeneration
         Task {
+            guard generation == sessionGeneration else { return }
+            defer { if initial && isRestoringInitialSession { isRestoringInitialSession = false } }
             #if DEBUG
             LaunchTimer.mark("checkAuthStatus() Task started")
             #endif
@@ -128,7 +196,11 @@ final class AuthService: TokenRefreshing {
             do {
                 storedRefreshToken = try keychainService.getRefreshToken()
                 guard storedRefreshToken != nil else {
-                    if isAuthenticated { isAuthenticated = false }
+                    if isAuthenticated {
+                        advanceSessionGeneration()
+                        retireInteractiveAuth()
+                        isAuthenticated = false
+                    }
                     if currentUser != nil { currentUser = nil }
                     #if DEBUG
                     LaunchTimer.mark("checkAuthStatus() — no refresh token, done")
@@ -148,10 +220,12 @@ final class AuthService: TokenRefreshing {
             if tokenNeedsRefresh {
                 do {
                     try await refreshToken()
+                    guard generation == sessionGeneration else { return }
                     #if DEBUG
                     LaunchTimer.mark("checkAuthStatus() — token refreshed")
                     #endif
                 } catch {
+                    guard generation == sessionGeneration else { return }
                     #if DEBUG
                     if config.enableDebugLogging {
                         dlog("AuthService", "Token refresh failed on launch")
@@ -163,6 +237,8 @@ final class AuthService: TokenRefreshing {
                         return
                     }
                     if isUnrecoverableAuthError(error) {
+                        advanceSessionGeneration()
+                        retireInteractiveAuth()
                         if isAuthenticated { isAuthenticated = false }
                         if currentUser != nil { currentUser = nil }
                         try? keychainService.clearTokens()
@@ -180,7 +256,8 @@ final class AuthService: TokenRefreshing {
             }
             
             // Token is valid
-            if !isAuthenticated { isAuthenticated = true }
+            finishAuthentication(replacingSession: false)
+            if initial && isRestoringInitialSession { isRestoringInitialSession = false }
             // Fetch current user from API
             await fetchCurrentUser()
             #if DEBUG
@@ -191,8 +268,13 @@ final class AuthService: TokenRefreshing {
     
     /// Fetch the current user from the API
     func fetchCurrentUser() async {
+        guard isAuthenticated, !isLoggingOut else { return }
+        let generation = sessionGeneration
         do {
-            let user = try await apiClient.getCurrentUser()
+            let user = try await Self.$profileRequestGeneration.withValue(generation) {
+                try await apiClient.getCurrentUser()
+            }
+            guard generation == sessionGeneration else { return }
             self.currentUser = user
             #if DEBUG
             if config.enableDebugLogging {
@@ -200,6 +282,7 @@ final class AuthService: TokenRefreshing {
             }
             #endif
         } catch {
+            guard generation == sessionGeneration else { return }
             #if DEBUG
             if config.enableDebugLogging {
                 dlog("AuthService", "Failed to fetch current user")
@@ -212,8 +295,7 @@ final class AuthService: TokenRefreshing {
     
     /// Start OAuth login flow via in-app browser (ASWebAuthenticationSession)
     func startLogin() {
-        // Guard against double-tap — if already loading, ignore
-        guard !isLoading else { return }
+        guard canStartInteractiveAuth else { return }
 
         // Generate PKCE
         let (verifier, challenge) = PKCEGenerator.generate()
@@ -267,8 +349,7 @@ final class AuthService: TokenRefreshing {
     
     /// Start OAuth registration flow via in-app browser (ASWebAuthenticationSession)
     func startRegistration() {
-        // Guard against double-tap
-        guard !isLoading else { return }
+        guard canStartInteractiveAuth else { return }
 
         #if DEBUG
         if config.enableDebugLogging {
@@ -300,8 +381,7 @@ final class AuthService: TokenRefreshing {
 
     /// Start forgot password flow via in-app browser (ASWebAuthenticationSession)
     func startForgotPassword() {
-        // Guard against double-tap
-        guard !isLoading else { return }
+        guard canStartInteractiveAuth else { return }
 
         #if DEBUG
         if config.enableDebugLogging {
@@ -337,27 +417,25 @@ final class AuthService: TokenRefreshing {
         isLoading = true
         errorMessage = nil
 
-        let completionHandler: (URL?, Error?) -> Void = { [weak self] callbackURL, error in
-            Task { @MainActor [weak self] in
-                await self?.handleWebAuthSessionCompletion(callbackURL: callbackURL, error: error)
-            }
-        }
-
+        let attemptID = UUID()
         // `.https()` is intentionally not used because its Universal Link callback
         // requires a cached AASA file, which can fail on fresh installs and restarts.
         let session = ASWebAuthenticationSession(
             url: url,
-            callback: .customScheme("fotolokashen"),
-            completionHandler: completionHandler
-        )
+            callback: .customScheme("fotolokashen")
+        ) { [weak self] callbackURL, error in
+            Task { @MainActor [weak self] in
+                await self?.handleWebAuthSessionCompletion(attemptID: attemptID, callbackURL: callbackURL, error: error)
+            }
+        }
 
         session.presentationContextProvider = presentationContextProvider
         session.prefersEphemeralWebBrowserSession = true
         
-        webAuthSession = session
+        browserAttempt = BrowserAttempt(id: attemptID, cancel: { session.cancel() })
         
         if !session.start() {
-            webAuthSession = nil
+            browserAttempt = nil
             clearPKCEState()
             isLoading = false
             errorMessage = "Failed to start authentication session"
@@ -367,14 +445,21 @@ final class AuthService: TokenRefreshing {
     /// Ends a browser session. PKCE state is cleared on every path — cancel,
     /// error, and success — so a later externally delivered callback cannot
     /// be exchanged with a verifier from an abandoned login (S-2).
-    func handleWebAuthSessionCompletion(callbackURL: URL?, error: Error?) async {
-        webAuthSession = nil
-        defer { clearPKCEState() }
+    func handleWebAuthSessionCompletion(attemptID: UUID, callbackURL: URL?, error: Error?) async {
+        guard browserAttempt?.id == attemptID, browserAttempt?.cancel != nil else { return }
+        browserAttempt?.cancel = nil // already dismissed by the system
+        // An external redirect may already own the exchange. Its result, not
+        // the browser dismissal (or duplicate native URL), now ends the attempt.
+        if inFlightCodeExchange?.id == attemptID { return }
+        defer {
+            if browserAttempt?.id == attemptID {
+                retireBrowser()
+            }
+        }
 
         if let error = error as? ASWebAuthenticationSessionError,
            error.code == .canceledLogin {
             // User dismissed the browser — not an error
-            isLoading = false
             #if DEBUG
             if config.enableDebugLogging {
                 dlog("AuthService", "User cancelled authentication")
@@ -385,7 +470,6 @@ final class AuthService: TokenRefreshing {
 
         if error != nil {
             Log.auth.error("Authentication browser session failed")
-            isLoading = false
             errorMessage = error?.localizedDescription
             #if DEBUG
             if config.enableDebugLogging {
@@ -397,7 +481,6 @@ final class AuthService: TokenRefreshing {
 
         guard let callbackURL else {
             Log.auth.error("Authentication browser completed without callback")
-            isLoading = false
             errorMessage = "No callback URL received"
             return
         }
@@ -431,6 +514,11 @@ final class AuthService: TokenRefreshing {
     /// Handle callback URL from ASWebAuthenticationSession.
     /// Routes by URL host to support multiple deep link types.
     func handleCallback(url: URL) async {
+        // A late second delivery must not reset loading/error for a newer attempt.
+        if Self.isOAuthCallback(url),
+           let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+           let code = items.first(where: { $0.name == "code" })?.value,
+           lastCompletedCodeExchange == code { return }
         isLoading = true
         errorMessage = nil
 
@@ -461,18 +549,10 @@ final class AuthService: TokenRefreshing {
         case "oauth-callback":
             // Standard OAuth PKCE code exchange
             guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-                  let code = components.queryItems?.first(where: { $0.name == "code" })?.value else {
+                  let code = components.queryItems?.first(where: { $0.name == "code" })?.value,
+                  !code.isEmpty else {
                 errorMessage = "No authorization code in callback"
-                isLoading = false
-                clearPKCEState()
-                return
-            }
-
-            // A callback already exchanged successfully is an expected duplicate
-            // delivery from ASWebAuthenticationSession + onOpenURL. Ignore it
-            // before checking now-cleared per-login state.
-            if lastCompletedCodeExchange == code {
-                isLoading = false
+                retireBrowser()
                 return
             }
 
@@ -483,11 +563,11 @@ final class AuthService: TokenRefreshing {
                   !receivedState.isEmpty,
                   let expectedState = oauthState,
                   !expectedState.isEmpty,
-                  receivedState == expectedState else {
+                  receivedState == expectedState,
+                  let attemptID = browserAttempt?.id else {
                 Log.auth.error("OAuth callback rejected; stateCount=\(stateItems.count, privacy: .public); expectedStatePresent=\(self.oauthState != nil, privacy: .public)")
                 errorMessage = AuthError.invalidOAuthState.localizedDescription
-                isLoading = false
-                clearPKCEState()
+                retireBrowser()
                 return
             }
 
@@ -498,8 +578,9 @@ final class AuthService: TokenRefreshing {
             #endif
 
             do {
-                try await exchangeCodeForTokens(code: code)
+                try await exchangeCodeForTokens(code: code, attemptID: attemptID)
             } catch {
+                guard browserAttempt?.id == attemptID, isAwaitingOAuthCallback else { return }
                 Log.auth.error("OAuth token exchange failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
                 #if DEBUG
                 if config.enableDebugLogging {
@@ -507,8 +588,9 @@ final class AuthService: TokenRefreshing {
                 }
                 #endif
                 errorMessage = error.localizedDescription
-                clearPKCEState()
+                retireBrowser()
             }
+            return // Success retired the owner before returning from the exchange.
 
         case "await-verification":
             // Registration success — panel closed, show native "check email" UI
@@ -569,7 +651,7 @@ final class AuthService: TokenRefreshing {
     /// same single-use authorization code and an iOS "Token Exchange Failed"
     /// error (the server now also rejects this as a safety net, but
     /// de-duplicating here avoids the spurious failure altogether).
-    @ObservationIgnored private var inFlightCodeExchange: (code: String, task: Task<Void, Error>)?
+    @ObservationIgnored private var inFlightCodeExchange: (id: UUID, code: String, task: Task<Void, Error>)?
 
     /// The most recent authorization code that was exchanged successfully.
     /// The in-flight guard above only covers duplicates that overlap the
@@ -586,17 +668,9 @@ extension AuthService {
     /// Safe to call multiple times with the same `code`: duplicate calls
     /// await the original in-flight request (or return immediately if it has
     /// already succeeded) rather than re-sending it.
-    private func exchangeCodeForTokens(code: String) async throws {
-        if lastCompletedCodeExchange == code {
-            #if DEBUG
-            if config.enableDebugLogging {
-                dlog("AuthService", "Ignoring duplicate completed OAuth callback")
-            }
-            #endif
-            return
-        }
-
-        if let inFlight = inFlightCodeExchange, inFlight.code == code {
+    private func exchangeCodeForTokens(code: String, attemptID: UUID) async throws {
+        if let inFlight = inFlightCodeExchange, inFlight.id == attemptID {
+            guard inFlight.code == code else { return }
             #if DEBUG
             if config.enableDebugLogging {
                 dlog("AuthService", "Reusing in-flight OAuth token exchange")
@@ -607,19 +681,19 @@ extension AuthService {
         }
 
         let task = Task {
-            try await self.performCodeExchange(code: code)
-            self.lastCompletedCodeExchange = code
+            try await self.performCodeExchange(code: code, attemptID: attemptID)
         }
-        inFlightCodeExchange = (code, task)
+        inFlightCodeExchange = (attemptID, code, task)
         defer {
-            if inFlightCodeExchange?.code == code {
+            if inFlightCodeExchange?.id == attemptID {
                 inFlightCodeExchange = nil
             }
         }
         try await task.value
     }
 
-    private func performCodeExchange(code: String) async throws {
+    private func performCodeExchange(code: String, attemptID: UUID) async throws {
+        guard browserAttempt?.id == attemptID, isAwaitingOAuthCallback else { return }
         guard let verifier = codeVerifier else {
             throw AuthError.missingCodeVerifier
         }
@@ -659,16 +733,17 @@ extension AuthService {
         }
         #endif
         
-        // Save tokens
+        // MainActor was reentrant during the request. A restore, cancellation,
+        // or verification login may have retired this exchange in the meantime.
+        guard browserAttempt?.id == attemptID, isAwaitingOAuthCallback else { return }
         let token = OAuthToken(from: tokenResponse)
         try keychainService.saveToken(token)
         
         // Update state
+        lastCompletedCodeExchange = code
         currentUser = tokenResponse.user
-        isAuthenticated = true
+        finishAuthentication()
         Log.auth.notice("OAuth sign-in completed")
-        
-        clearPKCEState()
     }
     
     // MARK: - Auto-Login (Post Email Verification)
@@ -678,6 +753,10 @@ extension AuthService {
     /// via the fotolokashen://email-verified?token=xxx deep link.
     /// This skips the manual login step entirely.
     func autoLoginWithToken(_ autoLoginToken: String) async {
+        guard !isAuthenticated, !isLoggingOut, verificationID == nil else { return }
+        let generation = sessionGeneration
+        let id = UUID()
+        verificationID = id
         isLoading = true
         errorMessage = nil
         
@@ -707,6 +786,7 @@ extension AuthService {
                 body: request,
                 authenticated: false
             )
+            guard generation == sessionGeneration, verificationID == id else { return }
             
             #if DEBUG
             if config.enableDebugLogging {
@@ -718,16 +798,13 @@ extension AuthService {
             let token = OAuthToken(from: tokenResponse)
             try keychainService.saveToken(token)
             
-            // Dismiss the registration browser if it's still open
-            webAuthSession?.cancel()
-            webAuthSession = nil
-            
-            // Update state
             currentUser = tokenResponse.user
-            isAuthenticated = true
+            finishAuthentication()
             Log.auth.notice("Verification auto-login completed")
             
         } catch {
+            guard generation == sessionGeneration, verificationID == id else { return }
+            verificationID = nil
             Log.auth.error("Verification auto-login failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
             #if DEBUG
             if config.enableDebugLogging {
@@ -736,9 +813,8 @@ extension AuthService {
             #endif
             // If auto-login fails, fall back to manual login
             errorMessage = "Auto-login failed. Please sign in manually."
+            isLoading = browserAttempt != nil
         }
-        
-        isLoading = false
     }
     
     /// True only when the server has definitively rejected our credentials.

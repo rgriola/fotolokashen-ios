@@ -1,6 +1,6 @@
 # iOS Authentication Flow
 
-Updated October 29, 2026, 20:18 EDT.
+Updated December 1, 2026, 12:36 EST.
 
 > How the Fotolokashen iOS app authenticates via OAuth 2.0 PKCE, handles email verification, and manages deep links.
 >
@@ -97,6 +97,31 @@ yet been explicitly confirmed.
 > session starts with a clean cookie jar. Previously `false` caused stale Safari web-session cookies
 > to bleed into the in-app browser, producing a reload/redirect loop on sign-in.
 
+## Current iOS Behavior
+
+- Initial session restoration gates interactive authentication. Keychain read/access failures are
+  not treated as missing credentials and preserve the existing session state.
+- If refresh fails because of a network/server problem, stored tokens are retained; the user stays
+  authenticated only when the cached access token is still unexpired. Unrecoverable auth failures
+  clear credentials and the authenticated user state.
+- Interactive authentication can start only after restoration finishes, while signed out, and when
+  no auth loading, browser attempt, or email-verification operation is active.
+- Browser completion is owned by its specific active attempt. Stale completions and external OAuth
+  callbacks without an active login are ignored.
+
+**Login sheet regression check:** On 2026-12-01, login and logout were tested on
+a physical device; the login sheet did not remain over the map. After changes to
+session restoration or OAuth callbacks, sign out, sign in again, then relaunch
+with the saved session. In both sign-in and relaunch, the map should be usable
+without manually closing a login sheet.
+
+**Additional physical-device checks not yet confirmed:**
+
+- Restore with and without saved credentials.
+- Expired-token refresh while online and offline; confirm the resulting session state and token retention.
+- Cancel browser login, retry, and deliver a late callback from the canceled attempt.
+- Open an email-verification deep link while session restoration is in progress.
+
 ---
 
 ## Registration Flow (New Account)
@@ -116,7 +141,7 @@ LoginView → AuthService.startRegistration()
   → Page redirects: fotolokashen://email-verified?token=xxx
 
   → DeepLinkManager.handleURL() receives deep link
-  → AuthService.handleAutoLogin(token)
+  → AuthService.autoLoginWithToken(_:)
   → POST /api/auth/auto-login { token, client_id, device_name }
   → Server hashes token → finds user → returns access_token
   → Tokens saved to Keychain → isAuthenticated = true
@@ -191,7 +216,7 @@ instead of the standard web login redirect.
 
 | File | Role |
 |------|------|
-| `AuthService.swift` | OAuth PKCE flow, `startLogin()`, `startRegistration()`, `handleAutoLogin()` |
+| `AuthService.swift` | OAuth PKCE flow, `startLogin()`, `startRegistration()`, `autoLoginWithToken(_:)` |
 | `DeepLinkManager.swift` | URL routing, `emailVerified` flag, deep link dispatching |
 | `ContentView.swift` / `LoginView` | Observes `emailVerified`, auto-triggers login |
 | `Info.plist` | Registers `fotolokashen` custom URL scheme |
