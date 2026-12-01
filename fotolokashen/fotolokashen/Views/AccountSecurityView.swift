@@ -86,27 +86,55 @@ struct AccountSecurityView: View {
             NavigationLink {
                 EditProfileView()
             } label: {
-                Label("Edit Profile", systemImage: AppIcons.personFill)
+                Label {
+                    Text("Edit Profile")
+                        .foregroundStyle(Color.primary)
+                } icon: {
+                    Image(systemName: AppIcons.personFill)
+                        .foregroundStyle(Color.profileIcon)
+                        .accessibilityHidden(true)
+                }
             }
 
             NavigationLink {
                 ChangeEmailView()
                     .environment(authService)
             } label: {
-                Label("Change Email", systemImage: AppIcons.envelopeFill)
+                Label {
+                    Text("Change Email")
+                        .foregroundStyle(Color.primary)
+                } icon: {
+                    Image(systemName: AppIcons.envelopeFill)
+                        .foregroundStyle(Color.profileIcon)
+                        .accessibilityHidden(true)
+                }
             }
 
             NavigationLink {
                 ChangeUsernameView()
                     .environment(authService)
             } label: {
-                Label("Change Username", systemImage: AppIcons.at)
+                Label {
+                    Text("Change Username")
+                        .foregroundStyle(Color.primary)
+                } icon: {
+                    Image(systemName: AppIcons.at)
+                        .foregroundStyle(Color.profileIcon)
+                        .accessibilityHidden(true)
+                }
             }
 
             NavigationLink {
                 ChangePasswordView()
             } label: {
-                Label("Change Password", systemImage: AppIcons.keyFill)
+                Label {
+                    Text("Change Password")
+                        .foregroundStyle(Color.primary)
+                } icon: {
+                    Image(systemName: AppIcons.keyFill)
+                        .foregroundStyle(Color.profileIcon)
+                        .accessibilityHidden(true)
+                }
             }
         }
     }
