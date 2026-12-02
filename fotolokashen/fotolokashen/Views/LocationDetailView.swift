@@ -5,7 +5,7 @@
 //  Created by Rodolfo Cesarotti on 1/16/26.
 //
 //  UNIFIED LOCATION DETAIL VIEW
-//  Two modes: Owner (editable) and Read-only (viewing someone else's public location)
+//  Two modes: Owner (editable) and Read-only (viewing someone else's location)
 //  See copilot-instructions.md for usage patterns and initializer documentation.
 //
 //  Phase 2a-1: data/lifecycle moved to `LocationDetailViewModel`. The view
@@ -36,7 +36,7 @@ struct LocationDetailView: View {
     private var photos: [DetailPhoto] { viewModel.photos }
     private var isLoadingPhotos: Bool { viewModel.isLoadingPhotos }
     private var userSaveDetails: UserSaveWithLocation? { viewModel.userSaveDetails }
-    private var locationVisibility: String { viewModel.locationVisibility }
+    private var displayedVisibility: LocationVisibility? { viewModel.locationVisibility }
 
     // =========================================================================
     // MARK: - Environment & Local UI State
@@ -67,7 +67,7 @@ struct LocationDetailView: View {
     }
 
     /// READ-ONLY MODE INITIALIZER
-    /// Use this when displaying someone else's public location (from PublicProfileView)
+    /// Use this when displaying someone else's location (from PublicProfileView)
     /// - Parameters:
     ///   - socialLocation: The SocialLocation from the public profile API
     ///   - ownerUsername: Username of the person who saved this location
@@ -89,7 +89,8 @@ struct LocationDetailView: View {
             userSaveId: nil,
             city: loc.city,
             state: loc.state,
-            caption: socialLocation.caption
+            caption: socialLocation.caption,
+            visibility: socialLocation.visibility
         )
         _viewModel = State(
             initialValue: LocationDetailViewModel(
@@ -153,11 +154,10 @@ struct LocationDetailView: View {
                     locationHeaderSection
 
                     // ---------------------------------------------------------
-                    // Visibility Control (OWNER MODE ONLY)
-                    // Allows changing between Public/Unlisted/Private
+                    // Unknown social visibility is hidden; owners see when it is unavailable.
                     // ---------------------------------------------------------
-                    if !isReadOnly {
-                        visibilityControlRow
+                    if !isReadOnly || displayedVisibility?.isConfirmed == true {
+                        visibilityBadgeRow(displayedVisibility)
                     }
 
                     // ---------------------------------------------------------
@@ -236,11 +236,18 @@ struct LocationDetailView: View {
 
                         // Edit button
                         Button {
+                            guard !viewModel.isLoadingDetails else { return }
                             showingEditView = true
                         } label: {
                             Image(systemName: AppIcons.edit)
                         }
+                        .disabled(viewModel.isLoadingDetails)
                         .accessibilityLabel("Edit location")
+                        .accessibilityHint(
+                            viewModel.isLoadingDetails
+                                ? Text("Wait for location details to finish loading.")
+                                : Text("Change location details and visibility.")
+                        )
                     }
                 }
             }
@@ -265,9 +272,16 @@ struct LocationDetailView: View {
         // ---------------------------------------------------------------------
         .sheet(isPresented: $showingEditView) {
             // Edit location sheet (owner mode)
-            EditLocationView(location: currentLocation) { updated in
-                Task { await viewModel.applyEdited(updated) }
-            }
+            EditLocationView(
+                location: currentLocation,
+                onLocationUpdated: { updated in
+                    let generation = viewModel.recordEdited(updated)
+                    Task { await viewModel.reloadEdited(generation) }
+                },
+                onVisibilityUnconfirmed: { updated in
+                    viewModel.markVisibilityUnconfirmed(updated: updated)
+                }
+            )
         }
         .sheet(isPresented: $showCreatorProfile) {
             // Creator profile sheet (when viewing location created by another user)
@@ -298,10 +312,10 @@ struct LocationDetailView: View {
         // Data Loading on Appear
         // ---------------------------------------------------------------------
         .task {
-            await viewModel.loadPhotos()
             if !isReadOnly {
                 await viewModel.loadUserSaveDetails()
             }
+            await viewModel.loadPhotos()
         }
     }
 
@@ -415,26 +429,14 @@ struct LocationDetailView: View {
     }
 
     // =========================================================================
-    // MARK: - Visibility Control (OWNER MODE ONLY)
+    // MARK: - Visibility Badge
     // =========================================================================
 
-    /// Read-only visibility badge. Changing visibility now happens exclusively
-    /// through the Edit Location sheet, alongside the other UserSave fields.
-    private var visibilityControlRow: some View {
+    /// Changing visibility happens in the owner-only Edit Location sheet.
+    private func visibilityBadgeRow(_ visibility: LocationVisibility?) -> some View {
         HStack {
-            HStack(spacing: 4) {
-                Image(systemName: visibilityIcon(for: locationVisibility))
-                    .font(.caption)
-                Text(visibilityLabel(for: locationVisibility))
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-            }
-            .foregroundStyle(visibilityColor(for: locationVisibility))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(visibilityColor(for: locationVisibility).opacity(0.12))
-            .clipShape(Capsule())
-            Spacer()
+            LocationVisibilityBadge(visibility: visibility, isOwner: !isReadOnly)
+            Spacer(minLength: 0)
         }
         .padding(.vertical, 4)
     }
@@ -550,34 +552,6 @@ struct LocationDetailView: View {
     }
 
     // =========================================================================
-    // MARK: - Visibility Helpers (presentation-only)
-    // =========================================================================
-
-    private func visibilityIcon(for visibility: String) -> String {
-        switch visibility.lowercased() {
-        case "public": return AppIcons.visibilityPublic
-        case "unlisted": return AppIcons.people
-        default: return AppIcons.lock
-        }
-    }
-
-    private func visibilityLabel(for visibility: String) -> String {
-        switch visibility {
-        case "public": return "Public"
-        case "unlisted": return "Unlisted"
-        default: return "Private"
-        }
-    }
-
-    private func visibilityColor(for visibility: String) -> Color {
-        switch visibility {
-        case "public": return .green
-        case "unlisted": return .orange
-        default: return Color(.systemGray)
-        }
-    }
-
-    // =========================================================================
     // MARK: - Formatting Helpers
     // =========================================================================
 
@@ -672,6 +646,82 @@ struct LocationDetailView: View {
         dismiss()
         // Navigate to Map tab
         NotificationCenter.default.post(name: .navigateToMapTab, object: nil)
+    }
+}
+
+/// Presentation only; the follow relationship is always relative to the save's owner.
+struct LocationVisibilityPresentation {
+    let visibility: LocationVisibility?
+    let isOwner: Bool
+
+    private var confirmedVisibility: LocationVisibility? {
+        guard let visibility, visibility.isConfirmed else { return nil }
+        return visibility
+    }
+
+    var title: String {
+        guard let visibility = confirmedVisibility else { return "Visibility unavailable" }
+        switch visibility.value {
+        case .public:
+            return "Public"
+        case .private:
+            return "Private"
+        case .following:
+            return isOwner ? "People I Follow" : "People the Owner Follows"
+        }
+    }
+
+    var audienceDescription: String {
+        guard let visibility = confirmedVisibility else {
+            return "Who can view this saved location is unknown"
+        }
+        switch visibility.value {
+        case .public:
+            return "Anyone can view"
+        case .private:
+            return isOwner ? "Only you can view" : "Only the owner can view"
+        case .following:
+            return isOwner
+                ? "You and people you follow can view"
+                : "The owner and people the owner follows can view"
+        }
+    }
+
+    var systemImage: String {
+        guard let visibility = confirmedVisibility else { return AppIcons.warning }
+        switch visibility.value {
+        case .public:
+            return AppIcons.visibilityPublic
+        case .private:
+            return AppIcons.visibilityPrivate
+        case .following:
+            return AppIcons.visibilityFollowing
+        }
+    }
+}
+
+/// Shared by location cards and details so the icon and audience remain consistent.
+struct LocationVisibilityBadge: View {
+    let visibility: LocationVisibility?
+    let isOwner: Bool
+
+    private var presentation: LocationVisibilityPresentation {
+        LocationVisibilityPresentation(visibility: visibility, isOwner: isOwner)
+    }
+
+    var body: some View {
+        Label(presentation.title, systemImage: presentation.systemImage)
+            .font(.subheadline)
+            .fontWeight(.semibold)
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color(.secondarySystemBackground), in: Capsule())
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(
+                Text("Location visibility: \(presentation.title). \(presentation.audienceDescription).")
+            )
     }
 }
 

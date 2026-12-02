@@ -5,7 +5,8 @@ import SwiftUI
 /// Vertical layout: photo carousel on top, name/address/badge below, three-dot menu.
 struct LocationRow: View {
     let location: Location
-    /// When true, shows a "Saved by @username" line for locations sourced from a friend/public feed.
+    /// True for friend/public feed cards; also shows "Saved by @username" when known.
+    /// Missing or unconfirmed visibility on these cards remains unknown.
     var showAttribution: Bool = false
 
     /// "Saved by @username" attribution text, only shown when `showAttribution` is true and a creator is known.
@@ -47,24 +48,18 @@ struct LocationRow: View {
                     .clipped()
 
                 // Overlays on photo
-                HStack {
-                    // Type badge with visibility icon (top-left)
+                HStack(alignment: .top) {
+                    // Type badge (top-left)
                     if let type = location.type, !type.isEmpty {
-                        HStack(spacing: 3) {
-                            Text(type)
-                                .lineLimit(1)
-                            visibilityIcon(for: location.visibility)
-                        }
-                        // The badge overlays a fixed-height photo, so its size is
-                        // capped to keep the type on one line.
-                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                        .font(.caption2)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(typeColor(for: type))
-                        .clipShape(Capsule())
+                        Text(type)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .font(.caption2)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(typeColor(for: type))
+                            .clipShape(Capsule())
                     }
 
                     Spacer()
@@ -105,6 +100,13 @@ struct LocationRow: View {
                     .font(.subheadline)
                     .foregroundStyle(Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+
+                if !showAttribution || location.confirmedVisibility != nil {
+                    LocationVisibilityBadge(
+                        visibility: location.confirmedVisibility,
+                        isOwner: !showAttribution
+                    )
+                }
 
                 // Favorite indicator
                 if location.isFavorite == true {
@@ -225,20 +227,6 @@ struct LocationRow: View {
 
     private func typeColor(for type: String) -> Color {
         LocationTypeColors.color(for: type)
-    }
-    
-    @ViewBuilder
-    private func visibilityIcon(for visibility: String?) -> some View {
-        switch visibility?.lowercased() {
-        case "public":
-            Image(systemName: AppIcons.visibilityPublic)
-        case "unlisted":
-            Image(systemName: AppIcons.people)
-        case "private":
-            Image(systemName: AppIcons.lock)
-        default:
-            Image(systemName: AppIcons.lock) // Default to private
-        }
     }
 }
 

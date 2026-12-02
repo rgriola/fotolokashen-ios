@@ -14,6 +14,27 @@
 **Base URL**: `https://fotolokashen.com`  
 **API Version**: v1
 
+### Location visibility write precondition
+
+Owner save responses include `visibilityVersion`. An existing save's visibility
+PATCH must send `expectedVisibilityVersion` together with `visibility`. The server
+atomically increments the version only when it matches: missing preconditions
+return 428, and stale versions return 409. Reload and explicitly retry after a
+conflict; never automatically reapply an earlier privacy choice. In iOS, close
+the editor, refresh the location list, and reopen the location before choosing
+the audience again.
+
+The location-ID PATCH also requires `expectedUserSaveId`, so a delayed write
+cannot affect a deleted-and-recreated save that happens to have the same version.
+
+iOS confirms a visibility change only when the returned audience matches the
+requested audience and the returned version is exactly the expected version plus
+one. A timeout does not imply server cancellation. Sync reconciles responses
+against the repository's pre-fetch snapshot before displaying or caching them;
+responses from an earlier login session are discarded.
+
+Deploy the backend migration and guarded endpoints together with the updated
+clients. Older clients without version preconditions cannot change visibility.
 
 
 ## Authentication

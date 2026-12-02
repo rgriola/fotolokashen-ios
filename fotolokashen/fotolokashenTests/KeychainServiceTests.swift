@@ -33,7 +33,7 @@ final class KeychainServiceTests: XCTestCase {
             language: nil, timezone: nil, emailNotifications: nil, gpsPermission: nil,
             gpsPermissionUpdated: nil, homeLocationName: nil, homeLocationLat: nil,
             homeLocationLng: nil, homeLocationUpdated: nil, profileVisibility: nil,
-            showInSearch: nil, showLocation: nil, showSavedLocations: nil,
+            showInSearch: nil, showLocation: nil,
             allowFollowRequests: nil, onboardingCompleted: nil, termsAcceptedAt: nil,
             termsVersion: nil
         )

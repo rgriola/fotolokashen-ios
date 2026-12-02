@@ -91,9 +91,8 @@ final class LocationService {
                 body: createRequest
             )
             
-            var location = response.userSave.location
+            var location = response.userSave.unwrappedLocation
             let userSaveId = response.userSave.id  // Store UserSave ID for fetching later
-            location.userSaveId = userSaveId  // Set userSaveId for delete operations
             
             #if DEBUG
             Log.debug("Location created", logger: Log.locations)
@@ -113,9 +112,7 @@ final class LocationService {
                 #endif
                 
                 // Step 3: Fetch the updated location using UserSave ID to get the photo data
-                var updatedLocation = try await fetchLocation(userSaveId: userSaveId)
-                updatedLocation.userSaveId = userSaveId  // Preserve userSaveId
-                location = updatedLocation
+                location = try await fetchLocation(userSaveId: userSaveId)
             } catch {
                 // Photo upload failed, but location was created
                 Log.photos.error("Location created but photo upload failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
@@ -149,7 +146,7 @@ final class LocationService {
                 Log.debug("Fetched location", logger: Log.locations)
             }
             
-            return response.userSave.location
+            return response.userSave.unwrappedLocation
         } catch {
             Log.locations.error("Fetch location failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
             throw error
@@ -219,25 +216,13 @@ final class LocationService {
                 body: request
             )
 
-            var location = response.location
-            // Carry UserSave fields onto the location
-            if let userSave = response.userSave {
-                location.userSaveId = userSave.id
-                location.color = userSave.color
-                location.isFavorite = userSave.isFavorite
-                location.personalRating = userSave.personalRating
-                location.caption = userSave.caption
-                location.tags = userSave.tags
-                location.visibility = userSave.visibility
-            }
-
             #if DEBUG
             if config.enableDebugLogging {
                 Log.debug("Location updated successfully", logger: Log.locations)
             }
             #endif
 
-            return location
+            return response.unwrappedLocation
         } catch {
             Log.locations.error("Update location failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
             throw error

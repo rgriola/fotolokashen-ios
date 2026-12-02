@@ -15,7 +15,7 @@ final class LocationDetailViewModel {
     // MARK: - Mode
 
     /// Distinguishes owner mode (editable, full metadata) from read-only mode
-    /// (viewing someone else's public location).
+    /// (viewing someone else's location).
     enum Mode: Equatable {
         case owner
         case readOnly(
@@ -53,7 +53,32 @@ final class LocationDetailViewModel {
 
     // MARK: - Published State
 
-    var currentLocation: Location
+    // Location equality compares IDs only; always publish replacement details.
+    @ObservationIgnored private var storedLocation: Location
+    @ObservationIgnored private var storedVisibilitySnapshot: LocationRepository.VisibilitySnapshot
+    private(set) var currentLocation: Location {
+        get {
+            access(keyPath: \.currentLocation)
+            var location = storedLocation
+            if !mode.isReadOnly {
+                location.visibility = repository.effectiveVisibility(
+                    for: location,
+                    since: storedVisibilitySnapshot
+                )
+                location.visibilityVersion = repository.effectiveVisibilityVersion(
+                    for: location, since: storedVisibilitySnapshot
+                )
+            }
+            return location
+        }
+        set {
+            let snapshot = repository.visibilitySnapshot()
+            withMutation(keyPath: \.currentLocation) {
+                storedLocation = newValue
+                storedVisibilitySnapshot = snapshot
+            }
+        }
+    }
 
     @ObservationIgnored private var storedPhotos: [DetailPhoto] = []
     var photos: [DetailPhoto] {
@@ -89,26 +114,72 @@ final class LocationDetailViewModel {
         }
     }
 
-    var userSaveDetails: UserSaveWithLocation?
+    @ObservationIgnored private var storedUserSaveDetails: UserSaveWithLocation?
+    var userSaveDetails: UserSaveWithLocation? {
+        get {
+            access(keyPath: \.userSaveDetails)
+            guard let details = storedUserSaveDetails else { return nil }
+            if mode.isReadOnly { return details }
+            let location = currentLocation
+            return UserSaveWithLocation(
+                id: details.id,
+                userId: details.userId,
+                locationId: details.locationId,
+                location: details.location,
+                savedAt: details.savedAt,
+                color: details.color,
+                isFavorite: details.isFavorite,
+                personalRating: details.personalRating,
+                caption: details.caption,
+                tags: details.tags,
+                visibility: details.id == location.userSaveId && details.locationId == location.id
+                    && details.location.id == location.id
+                    ? location.visibility : nil,
+                visibilityVersion: location.visibilityVersion
+            )
+        }
+        set {
+            withMutation(keyPath: \.userSaveDetails) {
+                storedUserSaveDetails = newValue
+            }
+        }
+    }
     var isLoadingDetails = true
+    // MainActor-only generations reject stale responses and superseded edit reloads.
+    @ObservationIgnored private var detailRequestGeneration: UInt64 = 0
+    @ObservationIgnored private var appliedEditGeneration: UInt64 = 0
 
-    var locationVisibility: String
+    nonisolated struct UserSaveDetailsRequest: Sendable {
+        fileprivate let generation: UInt64
+        fileprivate let locationID: Int
+        fileprivate let userSaveID: Int
+        fileprivate let visibilitySnapshot: LocationRepository.VisibilitySnapshot
+    }
+
+    /// Keep the displayed value in sync with the current location's confirmation.
+    var locationVisibility: LocationVisibility? { currentLocation.confirmedVisibility }
 
     // MARK: - Configuration
 
     let mode: Mode
+    private let repository: LocationRepository
+    private var hasCurrentSession: Bool {
+        mode.isReadOnly || repository.isCurrentVisibilitySnapshot(storedVisibilitySnapshot)
+    }
 
     // MARK: - Init
 
-    init(location: Location, mode: Mode) {
-        self.currentLocation = location
-        self.mode = mode
-        // Read-only locations are always rendered as public; owner reads from model.
-        if case .readOnly = mode {
-            self.locationVisibility = "public"
-        } else {
-            self.locationVisibility = location.visibility ?? "private"
+    init(location: Location, mode: Mode, repository: LocationRepository? = nil) {
+        let repository = repository ?? LocationRepository.shared
+        var initial = location
+        if !mode.isReadOnly {
+            initial.visibility = repository.effectiveVisibility(for: location)
+            initial.visibilityVersion = repository.effectiveVisibilityVersion(for: location)
         }
+        self.storedLocation = initial
+        self.storedVisibilitySnapshot = repository.visibilitySnapshot()
+        self.mode = mode
+        self.repository = repository
     }
 
     // MARK: - Photo Loading
@@ -118,6 +189,11 @@ final class LocationDetailViewModel {
     /// - Read-only mode: uses inline photos from `SocialLocation`; if empty,
     ///   falls back to fetching the owner's public locations and matching by id.
     func loadPhotos() async {
+        await loadPhotos(forEditGeneration: nil)
+    }
+
+    private func loadPhotos(forEditGeneration expected: UInt64?) async {
+        if let expected, appliedEditGeneration != expected { return }
         if case .readOnly(let socialId, let username, _, let inline) = mode {
             if !inline.isEmpty {
                 photos = DetailPhoto.fromLocationPhotos(inline)
@@ -136,14 +212,24 @@ final class LocationDetailViewModel {
         }
 
         // Owner mode
+        guard hasCurrentSession else {
+            isLoadingPhotos = false
+            return
+        }
+        let session = storedVisibilitySnapshot
+        let editGeneration = appliedEditGeneration
         let locationId = currentLocation.id
         do {
             let response: PhotosResponse = try await APIClient.shared.get(
                 "/api/locations/\(locationId)/photos"
             )
+            guard appliedEditGeneration == editGeneration,
+                  repository.isCurrentVisibilitySnapshot(session) else { return }
             photos = response.photos
             isLoadingPhotos = false
         } catch {
+            guard appliedEditGeneration == editGeneration,
+                  repository.isCurrentVisibilitySnapshot(session) else { return }
             #if DEBUG
             if ConfigLoader.shared.enableDebugLogging {
                 dlog("LocationDetailViewModel", "Failed to load photos")
@@ -192,37 +278,143 @@ final class LocationDetailViewModel {
     /// Loads the wrapped `UserSave` payload (owner mode only). Provides
     /// creator info shown next to the "Added" date in the header.
     func loadUserSaveDetails() async {
-        guard !mode.isReadOnly else {
-            isLoadingDetails = false
-            return
-        }
-        guard let userSaveId = currentLocation.userSaveId else {
-            isLoadingDetails = false
-            return
-        }
+        await loadUserSaveDetails(forEditGeneration: nil)
+    }
+
+    private func loadUserSaveDetails(forEditGeneration expected: UInt64?) async {
+        if let expected, appliedEditGeneration != expected { return }
+        guard let request = beginUserSaveDetailsRequest() else { return }
         do {
             let response: UserSaveDetailResponse = try await APIClient.shared.get(
-                "/api/locations/\(userSaveId)"
+                "/api/locations/\(request.userSaveID)"
             )
-            userSaveDetails = response.userSave
+            completeUserSaveDetails(response.userSave, for: request)
         } catch {
+            guard completeUserSaveDetails(nil, for: request) else { return }
             #if DEBUG
             if ConfigLoader.shared.enableDebugLogging {
                 dlog("LocationDetailViewModel", "Failed to load save details")
             }
             #endif
         }
-        isLoadingDetails = false
+    }
+
+    /// Begin and complete the same request separately so response ordering can
+    /// be exercised without making a network request.
+    func beginUserSaveDetailsRequest() -> UserSaveDetailsRequest? {
+        detailRequestGeneration &+= 1
+        guard !mode.isReadOnly, hasCurrentSession else {
+            isLoadingDetails = false
+            return nil
+        }
+        guard let userSaveId = currentLocation.userSaveId else {
+            isLoadingDetails = false
+            return nil
+        }
+        isLoadingDetails = true
+        return UserSaveDetailsRequest(
+            generation: detailRequestGeneration,
+            locationID: currentLocation.id,
+            userSaveID: userSaveId,
+            visibilitySnapshot: repository.visibilitySnapshot()
+        )
+    }
+
+    /// A nil response represents a failed fetch, not a confirmed audience.
+    @discardableResult
+    func completeUserSaveDetails(
+        _ details: UserSaveWithLocation?,
+        for request: UserSaveDetailsRequest
+    ) -> Bool {
+        guard detailRequestGeneration == request.generation,
+              currentLocation.id == request.locationID,
+              currentLocation.userSaveId == request.userSaveID else { return false }
+        defer { isLoadingDetails = false }
+        guard repository.isCurrentVisibilitySnapshot(request.visibilitySnapshot) else { return false }
+
+        let validDetails = details.flatMap { details in
+            details.id == request.userSaveID
+                && details.locationId == request.locationID
+                && details.location.id == request.locationID ? details : nil
+        }
+        let visibility = repository.applyDetailVisibility(
+            validDetails?.visibility,
+            version: validDetails?.visibilityVersion,
+            for: currentLocation,
+            since: request.visibilitySnapshot
+        )
+        var location = currentLocation
+        location.visibility = visibility
+        location.visibilityVersion = repository.effectiveVisibilityVersion(for: validDetails?.unwrappedLocation ?? location)
+        currentLocation = location
+        if let details = validDetails { userSaveDetails = details }
+        return true
     }
 
     // MARK: - Edit Apply
 
-    /// Apply an edited location (returned from the edit sheet) and reload
-    /// photo + user-save data.
+    /// Record the edit synchronously, before scheduling its reload task.
+    @discardableResult
+    func recordEdited(_ updated: Location) -> UInt64 {
+        detailRequestGeneration &+= 1
+        appliedEditGeneration &+= 1
+        let previous = storedLocation
+        guard hasCurrentSession, updated.id == previous.id,
+              updated.userSaveId == nil || previous.userSaveId == nil
+                  || updated.userSaveId == previous.userSaveId else {
+            isLoadingDetails = false
+            return appliedEditGeneration
+        }
+        var result = updated
+        if result.userSaveId == nil { result.userSaveId = previous.userSaveId }
+        isLoadingDetails = true
+        currentLocation = result
+        return appliedEditGeneration
+    }
+
+    /// Only the latest recorded edit may start a detail or photo reload.
+    func reloadEdited(_ generation: UInt64) async {
+        guard appliedEditGeneration == generation, hasCurrentSession else { return }
+        await loadUserSaveDetails(forEditGeneration: generation)
+        guard appliedEditGeneration == generation, hasCurrentSession else { return }
+        await loadPhotos(forEditGeneration: generation)
+    }
+
+    /// Keep a failed or mismatched edit unconfirmed without starting a refetch.
+    func markVisibilityUnconfirmed(updated: Location?) {
+        detailRequestGeneration &+= 1
+        appliedEditGeneration &+= 1
+        guard hasCurrentSession else {
+            isLoadingDetails = false
+            isLoadingPhotos = false
+            return
+        }
+        let previous = currentLocation
+        var result = previous
+        if let updated, updated.id == previous.id,
+           updated.userSaveId == nil || previous.userSaveId == nil
+                || updated.userSaveId == previous.userSaveId {
+            result = updated
+            if result.userSaveId == nil {
+                result.userSaveId = previous.userSaveId
+            }
+        }
+        if !mode.isReadOnly && !repository.requiresVisibilityConfirmation(for: result) {
+            repository.invalidateVisibility(for: result)
+        }
+        result.visibility = nil
+        currentLocation = result
+        isLoadingDetails = false
+        // Any in-flight photo load was invalidated above and will not finish it.
+        if isLoadingPhotos {
+            isLoadingPhotos = false
+        }
+    }
+
+    /// Compatibility for existing callers; new callers must record before
+    /// scheduling a task so task ordering cannot reorder edits.
     func applyEdited(_ updated: Location) async {
-        currentLocation = updated
-        locationVisibility = updated.visibility ?? "private"
-        await loadPhotos()
-        await loadUserSaveDetails()
+        let generation = recordEdited(updated)
+        await reloadEdited(generation)
     }
 }

@@ -1,6 +1,7 @@
 import CoreLocation
 import Foundation
 import Observation
+import OSLog
 import UIKit
 
 /// Manages synchronization between local cache and backend API
@@ -112,39 +113,13 @@ final class SyncService {
         guard networkMonitor.isConnected else { return }
 
         do {
-            // If LocationStore already fetched locations (from view .task), reuse them
-            // instead of making a duplicate API call
-            let locations: [Location]
-            if !LocationStore.shared.locations.isEmpty {
-                locations = LocationStore.shared.locations
-                if config.enableDebugLogging {
-                    dlog("Sync", "Reusing \(locations.count) locations from LocationStore (skipping duplicate API call)")
-                }
-            } else {
-                if config.enableDebugLogging {
-                    dlog("Sync", "Fetching locations from API...")
-                }
-                locations = try await locationService.fetchLocations()
-
-                // Update the shared LocationStore so all views stay in sync
-                LocationStore.shared.locations = locations
-
-                if config.enableDebugLogging {
-                    dlog("Sync", "LocationStore updated with \(locations.count) locations")
-                }
+            try await LocationRepository.shared.syncLocations {
+                try await locationService.fetchLocations()
+            } cache: {
+                try dataManager.saveLocations($0)
             }
-
-            // Save to local cache
-            try dataManager.saveLocations(locations)
-
-            if config.enableDebugLogging {
-                dlog("Sync", "\(locations.count) locations saved to cache")
-            }
-
         } catch {
-            if config.enableDebugLogging {
-                dlog("Sync", "Location sync failed")
-            }
+            Log.locations.error("Location sync failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
         }
     }
     

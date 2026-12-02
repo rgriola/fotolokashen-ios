@@ -1,5 +1,6 @@
 import XCTest
 import CoreLocation
+import SwiftUI
 @testable import fotolokashen
 
 /// Phase 4c — Pure-logic coverage for `CreateLocationViewModel` and
@@ -197,6 +198,119 @@ final class LocationViewModelTests: XCTestCase {
         XCTAssertTrue(vm.canSave)
         vm.locationName = ""
         XCTAssertFalse(vm.canSave)
+    }
+
+    @MainActor
+    func testBeginSaveRequiresNonemptyNameWithoutEnteringSavingState() {
+        let vm = EditLocationViewModel(location: makeLocation())
+        vm.locationName = ""
+
+        XCTAssertTrue(vm.canEdit)
+        XCTAssertFalse(vm.canSave)
+        XCTAssertNil(vm.beginSave())
+        XCTAssertFalse(vm.isSaving)
+        XCTAssertTrue(vm.canEdit)
+
+        vm.locationName = "Restored name"
+        XCTAssertNotNil(vm.beginSave())
+        XCTAssertTrue(vm.isSaving)
+    }
+
+    @MainActor
+    func testBeginSaveSnapshotsEditsAndPhotoDeletionsAndRejectsDuplicate() throws {
+        let vm = EditLocationViewModel(location: makeLocation())
+        var nameSetterCalls = 0
+        var visibilitySetterCalls = 0
+        let name = vm.editableBinding(Binding(
+            get: { vm.locationName },
+            set: {
+                nameSetterCalls += 1
+                vm.locationName = $0
+            }
+        ))
+        let notes = vm.editableBinding(Binding(get: { vm.notes }, set: { vm.notes = $0 }))
+        let tags = vm.editableBinding(Binding(get: { vm.tagsText }, set: { vm.tagsText = $0 }))
+        let favorite = vm.editableBinding(Binding(get: { vm.isFavorite }, set: { vm.isFavorite = $0 }))
+        let visibility = vm.editableBinding(Binding(
+            get: { vm.visibility },
+            set: {
+                visibilitySetterCalls += 1
+                vm.visibility = $0
+            }
+        ))
+
+        name.wrappedValue = "Name at save"
+        notes.wrappedValue = "Notes at save"
+        tags.wrappedValue = "first, second"
+        favorite.wrappedValue = true
+        visibility.wrappedValue = .private
+        vm.markPhotoForDeletion(7)
+        vm.markPhotoForDeletion(8)
+
+        XCTAssertEqual(name.wrappedValue, "Name at save")
+        XCTAssertEqual(notes.wrappedValue, "Notes at save")
+        XCTAssertEqual(tags.wrappedValue, "first, second")
+        XCTAssertTrue(favorite.wrappedValue)
+        XCTAssertEqual(visibility.wrappedValue, .private)
+        XCTAssertEqual(nameSetterCalls, 1)
+        XCTAssertEqual(visibilitySetterCalls, 1)
+
+        // Simulate callbacks queued by controls while the form is editable.
+        let queuedEdits = {
+            name.wrappedValue = "Name after save"
+            notes.wrappedValue = "Notes after save"
+            tags.wrappedValue = "third"
+            favorite.wrappedValue = false
+            visibility.wrappedValue = .following
+        }
+        let queuedUndo = { vm.undoAllPhotoDeletions() }
+        let queuedDeletion = { vm.markPhotoForDeletion(9) }
+
+        XCTAssertFalse(vm.isSaving)
+        XCTAssertTrue(vm.canEdit)
+        XCTAssertTrue(vm.canSave)
+        let prepared = try XCTUnwrap(vm.beginSave())
+
+        XCTAssertTrue(vm.isSaving)
+        XCTAssertFalse(vm.canEdit)
+        XCTAssertFalse(vm.canSave)
+        XCTAssertEqual(prepared.request.name, "Name at save")
+        XCTAssertEqual(prepared.request.notes, "Notes at save")
+        XCTAssertEqual(prepared.request.tags, ["first", "second"])
+        XCTAssertEqual(prepared.request.isFavorite, true)
+        XCTAssertEqual(prepared.request.visibility, .private)
+        XCTAssertEqual(prepared.photoIDs, [7, 8])
+        XCTAssertNil(vm.beginSave(), "A second begin must be rejected before any task starts")
+        XCTAssertEqual(vm.visibility, .private)
+        XCTAssertEqual(vm.photosToDelete, [7, 8])
+
+        queuedEdits()
+        XCTAssertEqual(nameSetterCalls, 1, "The late name setter must not be delivered")
+        XCTAssertEqual(visibilitySetterCalls, 1, "The late visibility setter must not be delivered")
+        XCTAssertEqual(vm.locationName, "Name at save")
+        XCTAssertEqual(vm.notes, "Notes at save")
+        XCTAssertEqual(vm.tagsText, "first, second")
+        XCTAssertTrue(vm.isFavorite)
+        XCTAssertEqual(vm.visibility, .private)
+        XCTAssertEqual(name.wrappedValue, "Name at save")
+        XCTAssertEqual(visibility.wrappedValue, .private)
+
+        vm.visibility = .public
+        XCTAssertEqual(vm.visibility, .private, "Direct late visibility changes must also be rejected")
+        queuedUndo()
+        XCTAssertEqual(vm.photosToDelete, [7, 8], "A late undo must not change the pending deletions")
+        queuedDeletion()
+        XCTAssertEqual(vm.photosToDelete, [7, 8], "A late deletion must not be added")
+
+        XCTAssertNil(vm.beginSave())
+        XCTAssertTrue(vm.isSaving)
+        XCTAssertFalse(vm.canEdit)
+        XCTAssertEqual(prepared.request.name, "Name at save")
+        XCTAssertEqual(prepared.request.notes, "Notes at save")
+        XCTAssertEqual(prepared.request.tags, ["first", "second"])
+        XCTAssertEqual(prepared.request.isFavorite, true)
+        XCTAssertEqual(prepared.request.visibility, .private)
+        XCTAssertEqual(prepared.photoIDs, [7, 8])
     }
 
     // MARK: - EditLocationViewModel — enforceLimits

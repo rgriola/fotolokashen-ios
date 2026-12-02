@@ -1,6 +1,55 @@
 import CoreLocation
 import Foundation
 
+/// Visibility of an individual save. Unknown or malformed values fail closed
+/// without claiming that the server confirmed the private setting.
+nonisolated struct LocationVisibility: Hashable, Codable, CaseIterable, Sendable {
+    nonisolated enum Value: String, Codable, CaseIterable, Hashable, Sendable {
+        case `public`
+        case `private`
+        /// The save owner follows the viewer.
+        case following
+    }
+
+    let value: Value
+    let isConfirmed: Bool
+
+    var rawValue: String { value.rawValue }
+
+    static let `public` = LocationVisibility(value: .public, isConfirmed: true)
+    static let `private` = LocationVisibility(value: .private, isConfirmed: true)
+    static let following = LocationVisibility(value: .following, isConfirmed: true)
+    static let allCases: [LocationVisibility] = [.public, .private, .following]
+
+    private init(value: Value, isConfirmed: Bool) {
+        self.value = value
+        self.isConfirmed = isConfirmed
+    }
+
+    init(from decoder: Decoder) throws {
+        guard let rawValue = try? decoder.singleValueContainer().decode(String.self),
+              let value = Value(rawValue: rawValue) else {
+            self.init(value: .private, isConfirmed: false)
+            return
+        }
+        self.init(value: value, isConfirmed: true)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        guard isConfirmed else {
+            throw EncodingError.invalidValue(
+                self,
+                .init(
+                    codingPath: encoder.codingPath,
+                    debugDescription: "Cannot encode an unconfirmed location visibility."
+                )
+            )
+        }
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
 /// Location model matching backend API response
 nonisolated struct Location: Codable, Identifiable {
         // MARK: - Extra Location Metadata (for detail panel)
@@ -57,7 +106,13 @@ nonisolated struct Location: Codable, Identifiable {
     /// User's tags for this location
     var tags: [String]?
     /// User's visibility setting for this save
-    var visibility: String?
+    var visibility: LocationVisibility?
+    var visibilityVersion: Int?
+    /// The server-confirmed visibility, if the value was present and supported.
+    var confirmedVisibility: LocationVisibility? {
+        guard let visibility, visibility.isConfirmed else { return nil }
+        return visibility
+    }
 
     // MARK: - Group Association
 
@@ -105,7 +160,8 @@ nonisolated struct Location: Codable, Identifiable {
         personalRating: Double? = nil,
         caption: String? = nil,
         tags: [String]? = nil,
-        visibility: String? = nil,
+        visibility: LocationVisibility? = nil,
+        visibilityVersion: Int? = nil,
         creator: Creator? = nil
     ) {
         self.id = id
@@ -139,6 +195,7 @@ nonisolated struct Location: Codable, Identifiable {
         self.caption = caption
         self.tags = tags
         self.visibility = visibility
+        self.visibilityVersion = visibilityVersion
         self.creator = creator
         self.bestTimeOfDay = nil
         self.contactPerson = nil
@@ -167,7 +224,7 @@ nonisolated struct Location: Codable, Identifiable {
             state: socialLocation.state,
             caption: socialLocation.caption,
             tags: socialLocation.tags,
-            visibility: "public",
+            visibility: socialLocation.visibility,
             creator: socialLocation.user.map {
                 Creator(id: $0.id, username: $0.username, email: nil, firstName: $0.firstName, lastName: $0.lastName)
             }
@@ -274,7 +331,22 @@ nonisolated struct UserSaveWithLocation: Codable {
     let personalRating: Double?
     let caption: String?
     let tags: [String]?
-    let visibility: String?
+    let visibility: LocationVisibility?
+    var visibilityVersion: Int?
+
+    /// Copy the per-save fields onto the underlying location.
+    var unwrappedLocation: Location {
+        var unwrapped = location
+        unwrapped.userSaveId = id
+        unwrapped.color = color
+        unwrapped.isFavorite = isFavorite
+        unwrapped.personalRating = personalRating
+        unwrapped.caption = caption
+        unwrapped.tags = tags
+        unwrapped.visibility = visibility
+        unwrapped.visibilityVersion = visibilityVersion
+        return unwrapped
+    }
 }
 
 /// Response for fetching multiple locations
@@ -292,6 +364,7 @@ nonisolated struct LocationsResponse: Codable {
             location.caption = wrapper.caption
             location.tags = wrapper.tags
             location.visibility = wrapper.visibility
+            location.visibilityVersion = wrapper.visibilityVersion
             return location
         }
     }
@@ -309,7 +382,8 @@ nonisolated struct UserSaveWrapper: Codable {
     let personalRating: Double?
     let caption: String?
     let tags: [String]?
-    let visibility: String?
+    let visibility: LocationVisibility?
+    var visibilityVersion: Int?
 }
 
 /// Empty response for delete operations
@@ -406,6 +480,17 @@ nonisolated struct UserSaveResponse: Codable {
     let userId: Int
     let locationId: Int
     let location: Location
+    var visibility: LocationVisibility? = nil
+    var visibilityVersion: Int?
+
+    /// The per-save visibility is authoritative, including when it is absent.
+    var unwrappedLocation: Location {
+        var unwrapped = location
+        unwrapped.userSaveId = id
+        unwrapped.visibility = visibility
+        unwrapped.visibilityVersion = visibilityVersion
+        return unwrapped
+    }
 }
 
 // MARK: - Update Location Request
@@ -437,7 +522,9 @@ nonisolated struct UpdateLocationRequest: Codable {
     var isFavorite: Bool?
     var personalRating: Double?
     var color: String?
-    var visibility: String?
+    var visibility: LocationVisibility?
+    var expectedVisibilityVersion: Int?
+    var expectedUserSaveId: Int?
 }
 
 // MARK: - Update Location Response
@@ -447,6 +534,22 @@ nonisolated struct UpdateLocationRequest: Codable {
 nonisolated struct UpdateLocationResponse: Codable {
     let location: Location
     let userSave: UpdatedUserSave?
+
+    /// Overlay the returned per-save fields without inferring missing visibility.
+    var unwrappedLocation: Location {
+        var unwrapped = location
+        if let userSave {
+            unwrapped.userSaveId = userSave.id
+            unwrapped.color = userSave.color
+            unwrapped.isFavorite = userSave.isFavorite
+            unwrapped.personalRating = userSave.personalRating
+            unwrapped.caption = userSave.caption
+            unwrapped.tags = userSave.tags
+            unwrapped.visibility = userSave.visibility
+            unwrapped.visibilityVersion = userSave.visibilityVersion
+        }
+        return unwrapped
+    }
 }
 
 /// UserSave portion of the PATCH response
@@ -460,7 +563,8 @@ nonisolated struct UpdatedUserSave: Codable {
     let color: String?
     let savedAt: String?
     let caption: String?
-    let visibility: String?
+    let visibility: LocationVisibility?
+    var visibilityVersion: Int?
 }
 
 // MARK: - Example JSON Response

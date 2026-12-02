@@ -136,8 +136,8 @@ enum AppIcons {
     /// Public (globe)
     static let visibilityPublic = "globe"
     
-    /// Unlisted/followers only
-    static let visibilityUnlisted = "person.2"
+    /// Locations visible to the owner and people the owner follows
+    static let visibilityFollowing = "person.fill.checkmark"
     
     /// Private (lock)
     static let visibilityPrivate = "lock.fill"
@@ -269,7 +269,7 @@ enum AppIcons {
         back, forward, expandCollapse, more, moreCircle, locationsList, map,
         camera, people, profile, mapPin, building, calendar, photo, photoStack,
         noPhoto, bookmark, bookmarkFilled, star, starFilled, heart, heartFilled,
-        visibilityPublic, visibilityUnlisted, visibilityPrivate, link, checkmark,
+        visibilityPublic, visibilityFollowing, visibilityPrivate, link, checkmark,
         checkmarkCircle, warning, info, offline, followAdd, following, followers,
         fullscreen, copy, coordinates, airplane, antennaRadiowavesLeftAndRight,
         archivebox, arrowClockwise, arrowLeftAndRight,

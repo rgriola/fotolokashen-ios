@@ -225,6 +225,7 @@ nonisolated struct SocialLocation: Codable, Identifiable, Equatable, Hashable {
     let caption: String?
     let savedAt: String?
     let location: SocialLocationDetail
+    var visibility: LocationVisibility? = nil
 
     static func == (lhs: SocialLocation, rhs: SocialLocation) -> Bool {
         lhs.id == rhs.id
@@ -347,6 +348,7 @@ nonisolated struct MapSocialLocation: Codable, Identifiable, Equatable, Hashable
     let tags: [String]?
     let savedAt: String?
     let user: SocialLocationUser?
+    var visibility: LocationVisibility? = nil
 
     /// Coordinate for map display
     var latitude: Double { lat }

@@ -38,7 +38,6 @@ nonisolated struct User: Codable, Identifiable {
     let profileVisibility: String?
     let showInSearch: Bool?
     let showLocation: Bool?
-    let showSavedLocations: String?
     let allowFollowRequests: Bool?
 
     // Onboarding (read-only on iOS)
@@ -142,7 +141,6 @@ nonisolated struct PrivacyUpdateRequest: Codable {
     var profileVisibility: String?
     var showInSearch: Bool?
     var showLocation: Bool?
-    var showSavedLocations: String?
     var allowFollowRequests: Bool?
 }
 

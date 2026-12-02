@@ -1,5 +1,6 @@
 import Kingfisher
 import SwiftUI
+import UIKit
 
 /// Edit view for an existing location with all editable fields.
 ///
@@ -7,17 +8,26 @@ import SwiftUI
 /// `EditLocationViewModel`. This view is now a thin Form layout.
 struct EditLocationView: View {
     var onLocationUpdated: ((Location) -> Void)?
+    var onVisibilityUnconfirmed: ((Location?) -> Void)?
 
     @State private var viewModel: EditLocationViewModel
     @Environment(\.dismiss) var dismiss
 
     // UI-only sheet/alert state
     @State private var showingSuccess = false
+    @State private var showingVisibilityNotConfirmed = false
+    @State private var showingSaveError = false
+    @State private var saveIncludedPhotoDeletions = false
     @State private var showingDeletePhotoConfirmation = false
     @State private var photoToDeleteId: Int?
 
-    init(location: Location, onLocationUpdated: ((Location) -> Void)? = nil) {
+    init(
+        location: Location,
+        onLocationUpdated: ((Location) -> Void)? = nil,
+        onVisibilityUnconfirmed: ((Location?) -> Void)? = nil
+    ) {
         self.onLocationUpdated = onLocationUpdated
+        self.onVisibilityUnconfirmed = onVisibilityUnconfirmed
         _viewModel = State(initialValue: EditLocationViewModel(location: location))
     }
 
@@ -27,6 +37,7 @@ struct EditLocationView: View {
         NavigationStack {
             Form {
                 basicInfoSection
+                visibilitySection
                 productionDateSection
                 productionDetailsSection
                 notesSection
@@ -35,24 +46,56 @@ struct EditLocationView: View {
                 photosSection
                 locationInfoSection
             }
+            .disabled(!viewModel.canEdit)
             .navigationTitle("Edit Location")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") {
+                        guard viewModel.canEdit else { return }
+                        dismiss()
+                    }
+                    .disabled(!viewModel.canEdit)
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        Task { await save() }
-                    } label: {
-                        if viewModel.isSaving {
+                    if viewModel.isSaving {
+                        HStack(spacing: 6) {
                             ProgressView()
-                        } else {
+                                .accessibilityHidden(true)
+                            Text("Saving…")
+                                .accessibilityLabel("Saving location")
+                        }
+                    } else {
+                        Button {
+                            guard viewModel.canEdit, viewModel.canSave else { return }
+                            guard let preparedSave = viewModel.beginSave() else { return }
+                            saveIncludedPhotoDeletions = !preparedSave.photoIDs.isEmpty
+                            UIAccessibility.post(
+                                notification: .announcement,
+                                argument: String(localized: "Saving location")
+                            )
+                            Task {
+                                if let updated = await viewModel.saveChanges(preparedSave) {
+                                    if viewModel.visibilityNeedsConfirmation {
+                                        onVisibilityUnconfirmed?(updated)
+                                        showingVisibilityNotConfirmed = true
+                                    } else {
+                                        onLocationUpdated?(updated)
+                                        showingSuccess = true
+                                    }
+                                } else {
+                                    if preparedSave.request.visibility != nil {
+                                        onVisibilityUnconfirmed?(nil)
+                                    }
+                                    showingSaveError = true
+                                }
+                            }
+                        } label: {
                             Text("Save").fontWeight(.semibold)
                         }
+                        .disabled(!viewModel.canSave || !viewModel.canEdit)
                     }
-                    .disabled(!viewModel.canSave)
                 }
             }
             .alert("Success", isPresented: $showingSuccess) {
@@ -60,11 +103,34 @@ struct EditLocationView: View {
             } message: {
                 Text("Location updated successfully!")
             }
+            .alert("Visibility Not Confirmed", isPresented: $showingVisibilityNotConfirmed) {
+                Button("Continue Editing", role: .cancel) {}
+            } message: {
+                if saveIncludedPhotoDeletions {
+                    Text("The requested audience was not confirmed. Some marked photos may already have been deleted. Close this editor, refresh your location list, then reopen the location and choose the audience again.")
+                } else {
+                    Text("The requested audience was not confirmed. Close this editor, refresh your location list, then reopen the location and choose the audience again.")
+                }
+            }
+            .alert("Save Not Confirmed", isPresented: $showingSaveError) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                if let error = viewModel.errorMessage {
+                    Text(error)
+                }
+                if saveIncludedPhotoDeletions {
+                    Text("Your changes may or may not have been saved. If you requested a visibility change, the audience is not confirmed. Some marked photos may already have been deleted. Close this editor, refresh your location list, then reopen the location before retrying.")
+                } else {
+                    Text("Your changes may or may not have been saved. If you requested a visibility change, the audience is not confirmed. Close this editor, refresh your location list, then reopen the location before retrying.")
+                }
+            }
             .alert("Delete Photo?", isPresented: $showingDeletePhotoConfirmation) {
                 Button("Cancel", role: .cancel) {
+                    guard viewModel.canEdit else { return }
                     photoToDeleteId = nil
                 }
                 Button("Mark for Deletion", role: .destructive) {
+                    guard viewModel.canEdit else { return }
                     if let id = photoToDeleteId {
                         viewModel.markPhotoForDeletion(id)
                     }
@@ -74,21 +140,27 @@ struct EditLocationView: View {
                 Text("This photo will be permanently deleted when you save.")
             }
         }
+        .interactiveDismissDisabled(!viewModel.canEdit)
         .task {
             await viewModel.loadPhotos()
         }
+    }
+
+    private func enforceLimitsIfEditable() {
+        guard viewModel.canEdit else { return }
+        viewModel.enforceLimits()
     }
 
     // MARK: - Sections
 
     private var basicInfoSection: some View {
         Section {
-            TextField("Location Name", text: $viewModel.locationName)
+            TextField("Location Name", text: viewModel.editableBinding($viewModel.locationName))
                 .textInputAutocapitalization(.words)
                 .fontWeight(.bold)
-                .onChange(of: viewModel.locationName) { _, _ in viewModel.enforceLimits() }
+                .onChange(of: viewModel.locationName) { _, _ in enforceLimitsIfEditable() }
 
-            Picker("Type", selection: $viewModel.locationType) {
+            Picker("Type", selection: viewModel.editableBinding($viewModel.locationType)) {
                 ForEach(LocationTypeColors.standardTypes, id: \.self) { type in
                     HStack {
                         Image(systemName: LocationTypeColors.icon(for: type))
@@ -98,28 +170,67 @@ struct EditLocationView: View {
                 }
             }
 
-            Toggle("Favorite", isOn: $viewModel.isFavorite)
+            Toggle("Favorite", isOn: viewModel.editableBinding($viewModel.isFavorite))
                 .tint(.yellow)
-
-            Picker("Visibility", selection: $viewModel.visibility) {
-                Label("Public — Anyone can view", systemImage: AppIcons.visibilityPublic).tag("public")
-                Label("Unlisted — Only with link", systemImage: AppIcons.link).tag("unlisted")
-                Label("Private — Only you", systemImage: AppIcons.visibilityPrivate).tag("private")
-            }
         } header: {
             Label("Basic Info", systemImage: AppIcons.info)
         }
     }
 
+    private var visibilitySection: some View {
+        Section {
+            Picker("Draft audience", selection: viewModel.editableBinding($viewModel.visibility)) {
+                if viewModel.visibility == nil {
+                    visibilityOption(nil)
+                        .tag(nil as LocationVisibility?)
+                        .disabled(true)
+                }
+                visibilityOption(.public).tag(Optional.some(LocationVisibility.public))
+                visibilityOption(.private).tag(Optional.some(LocationVisibility.private))
+                visibilityOption(.following).tag(Optional.some(LocationVisibility.following))
+            }
+            .pickerStyle(.inline)
+            .accessibilityHint("Choose a draft audience. Only a confirming response from the server verifies who can view this saved location.")
+        } header: {
+            Label("Location Visibility", systemImage: AppIcons.eye)
+        } footer: {
+            Text("This selection is a draft. Only a confirming response from the server verifies who can view this saved location.")
+        }
+    }
+
+    private func visibilityOption(_ visibility: LocationVisibility?) -> some View {
+        let presentation = LocationVisibilityPresentation(visibility: visibility, isOwner: true)
+        let audienceDescription = visibility?.isConfirmed == true
+            ? "If confirmed, this would apply: \(presentation.audienceDescription)"
+            : presentation.audienceDescription
+
+        return Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(presentation.title)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(audienceDescription)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } icon: {
+            Image(systemName: presentation.systemImage)
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text("\(presentation.title). \(audienceDescription)."))
+        .accessibilityAddTraits(viewModel.visibility == visibility ? .isSelected : [])
+    }
+
     private var productionDateSection: some View {
         Section {
-            Toggle("Set Production Date", isOn: $viewModel.hasProductionDate)
+            Toggle("Set Production Date", isOn: viewModel.editableBinding($viewModel.hasProductionDate))
                 .tint(.blue)
 
             if viewModel.hasProductionDate {
                 DatePicker(
                     "Date",
-                    selection: $viewModel.productionDate,
+                    selection: viewModel.editableBinding($viewModel.productionDate),
                     displayedComponents: [.date]
                 )
                 .datePickerStyle(.compact)
@@ -131,27 +242,27 @@ struct EditLocationView: View {
 
     private var productionDetailsSection: some View {
         Section {
-            TextField("Production Notes", text: $viewModel.productionNotes, axis: .vertical)
+            TextField("Production Notes", text: viewModel.editableBinding($viewModel.productionNotes), axis: .vertical)
                 .lineLimit(3...6)
-                .onChange(of: viewModel.productionNotes) { _, _ in viewModel.enforceLimits() }
+                .onChange(of: viewModel.productionNotes) { _, _ in enforceLimitsIfEditable() }
 
-            TextField("Entry Point", text: $viewModel.entryPoint)
-                .onChange(of: viewModel.entryPoint) { _, _ in viewModel.enforceLimits() }
+            TextField("Entry Point", text: viewModel.editableBinding($viewModel.entryPoint))
+                .onChange(of: viewModel.entryPoint) { _, _ in enforceLimitsIfEditable() }
 
-            TextField("Parking", text: $viewModel.parking)
-                .onChange(of: viewModel.parking) { _, _ in viewModel.enforceLimits() }
+            TextField("Parking", text: viewModel.editableBinding($viewModel.parking))
+                .onChange(of: viewModel.parking) { _, _ in enforceLimitsIfEditable() }
 
-            TextField("Access", text: $viewModel.access)
-                .onChange(of: viewModel.access) { _, _ in viewModel.enforceLimits() }
+            TextField("Access", text: viewModel.editableBinding($viewModel.access))
+                .onChange(of: viewModel.access) { _, _ in enforceLimitsIfEditable() }
 
-            Picker("Indoor/Outdoor", selection: $viewModel.indoorOutdoor) {
+            Picker("Indoor/Outdoor", selection: viewModel.editableBinding($viewModel.indoorOutdoor)) {
                 Text("Not Set").tag("")
                 Text("Indoor").tag("indoor")
                 Text("Outdoor").tag("outdoor")
                 Text("Both").tag("both")
             }
 
-            Toggle("Permanent Location", isOn: $viewModel.isPermanent)
+            Toggle("Permanent Location", isOn: viewModel.editableBinding($viewModel.isPermanent))
                 .tint(.green)
         } header: {
             Label("Production Details", systemImage: AppIcons.film)
@@ -160,16 +271,16 @@ struct EditLocationView: View {
 
     private var notesSection: some View {
         Section {
-            TextField("Details", text: $viewModel.details, axis: .vertical)
+            TextField("Details", text: viewModel.editableBinding($viewModel.details), axis: .vertical)
                 .lineLimit(2...5)
-                .onChange(of: viewModel.details) { _, _ in viewModel.enforceLimits() }
+                .onChange(of: viewModel.details) { _, _ in enforceLimitsIfEditable() }
 
-            TextField("Notes", text: $viewModel.notes, axis: .vertical)
+            TextField("Notes", text: viewModel.editableBinding($viewModel.notes), axis: .vertical)
                 .lineLimit(2...5)
-                .onChange(of: viewModel.notes) { _, _ in viewModel.enforceLimits() }
+                .onChange(of: viewModel.notes) { _, _ in enforceLimitsIfEditable() }
 
-            TextField("Personal Caption", text: $viewModel.caption)
-                .onChange(of: viewModel.caption) { _, _ in viewModel.enforceLimits() }
+            TextField("Personal Caption", text: viewModel.editableBinding($viewModel.caption))
+                .onChange(of: viewModel.caption) { _, _ in enforceLimitsIfEditable() }
         } header: {
             Label("Notes", systemImage: AppIcons.noteText)
         }
@@ -177,7 +288,7 @@ struct EditLocationView: View {
 
     private var tagsSection: some View {
         Section {
-            TextField("Tags (comma-separated)", text: $viewModel.tagsText)
+            TextField("Tags (comma-separated)", text: viewModel.editableBinding($viewModel.tagsText))
                 .textInputAutocapitalization(.none)
 
             if !viewModel.parsedTags.isEmpty {
@@ -205,11 +316,12 @@ struct EditLocationView: View {
             HStack {
                 Text("Rating")
                 Spacer()
-                EditLocationRatingPicker(rating: $viewModel.personalRating)
+                EditLocationRatingPicker(rating: viewModel.editableBinding($viewModel.personalRating))
             }
 
             if viewModel.personalRating > 0 {
                 Button("Clear Rating") {
+                    guard viewModel.canEdit else { return }
                     viewModel.personalRating = 0
                 }
                 .foregroundStyle(Color.destructive)
@@ -246,6 +358,7 @@ struct EditLocationView: View {
                     }
 
                     Button("Undo All Photo Deletions") {
+                        guard viewModel.canEdit else { return }
                         viewModel.undoAllPhotoDeletions()
                     }
                     .font(.caption)
@@ -303,6 +416,7 @@ struct EditLocationView: View {
                     .foregroundStyle(Color.destructive)
             } else {
                 MarkPhotoForDeletionButton {
+                    guard viewModel.canEdit else { return }
                     photoToDeleteId = photo.id
                     showingDeletePhotoConfirmation = true
                 }
@@ -318,15 +432,6 @@ struct EditLocationView: View {
             DetailRow(label: "Place ID", value: location.placeId ?? "N/A")
         } header: {
             Label("Location Info (Read-Only)", systemImage: AppIcons.mappinAndEllipse)
-        }
-    }
-
-    // MARK: - Actions
-
-    private func save() async {
-        if let updated = await viewModel.saveChanges() {
-            onLocationUpdated?(updated)
-            showingSuccess = true
         }
     }
 }

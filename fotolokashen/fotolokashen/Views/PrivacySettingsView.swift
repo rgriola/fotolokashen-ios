@@ -9,7 +9,6 @@ struct PrivacySettingsView: View {
     @State private var profileVisibility = "public"
     @State private var showInSearch = true
     @State private var showLocation = true
-    @State private var showSavedLocations = "public"
     @State private var allowFollowRequests = true
 
     @State private var hasChanges = false
@@ -34,24 +33,17 @@ struct PrivacySettingsView: View {
                 Toggle("Show Location on Profile", isOn: $showLocation)
                     .tint(.brand)
 
-                Picker("Saved Locations Visibility", selection: $showSavedLocations) {
-                    ForEach(visibilityOptions, id: \.self) { option in
-                        Text(option.capitalized).tag(option)
-                    }
-                }
-
                 Toggle("Allow Follow Requests", isOn: $allowFollowRequests)
                     .tint(.brand)
 
             } header: {
                 Text("Visibility")
             } footer: {
-                Text("Control who can see your profile, locations, and send follow requests.")
+                Text("Control who can see your profile, find you in search, and send follow requests. Set visibility for each saved location in Edit Location.")
             }
             .onChange(of: profileVisibility) { _, _ in checkForChanges() }
             .onChange(of: showInSearch) { _, _ in checkForChanges() }
             .onChange(of: showLocation) { _, _ in checkForChanges() }
-            .onChange(of: showSavedLocations) { _, _ in checkForChanges() }
             .onChange(of: allowFollowRequests) { _, _ in checkForChanges() }
         }
         .navigationTitle("Privacy Settings")
@@ -87,7 +79,6 @@ struct PrivacySettingsView: View {
         profileVisibility = user.profileVisibility ?? "public"
         showInSearch = user.showInSearch ?? true
         showLocation = user.showLocation ?? true
-        showSavedLocations = user.showSavedLocations ?? "public"
         allowFollowRequests = user.allowFollowRequests ?? true
     }
 
@@ -96,7 +87,6 @@ struct PrivacySettingsView: View {
         hasChanges = profileVisibility != (user.profileVisibility ?? "public")
             || showInSearch != (user.showInSearch ?? true)
             || showLocation != (user.showLocation ?? true)
-            || showSavedLocations != (user.showSavedLocations ?? "public")
             || allowFollowRequests != (user.allowFollowRequests ?? true)
     }
 
@@ -105,7 +95,6 @@ struct PrivacySettingsView: View {
             profileVisibility: profileVisibility,
             showInSearch: showInSearch,
             showLocation: showLocation,
-            showSavedLocations: showSavedLocations,
             allowFollowRequests: allowFollowRequests
         )
         do {

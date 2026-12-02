@@ -17,6 +17,12 @@ import SwiftUI
 @MainActor
 final class EditLocationViewModel {
 
+    nonisolated struct PreparedSave: Sendable {
+        let request: UpdateLocationRequest
+        let photoIDs: [Int]
+        fileprivate let id: UUID
+    }
+
     // MARK: - Source of Truth
 
     let location: Location
@@ -49,7 +55,22 @@ final class EditLocationViewModel {
     var color: String = ""
     var caption: String = ""
     var tagsText: String = ""  // comma-separated
-    var visibility: String = "private"
+    @ObservationIgnored private var visibilityWasEdited = false
+    @ObservationIgnored private var storedVisibility: LocationVisibility?
+    var visibility: LocationVisibility? {
+        get {
+            access(keyPath: \.visibility)
+            return storedVisibility
+        }
+        set {
+            guard canEdit else { return }
+            // Count an explicit selection even when it equals the previous value.
+            withMutation(keyPath: \.visibility) {
+                storedVisibility = newValue
+                visibilityWasEdited = true
+            }
+        }
+    }
 
     // MARK: - Photos State
 
@@ -59,8 +80,16 @@ final class EditLocationViewModel {
 
     // MARK: - Save State
 
-    var isSaving: Bool = false
+    private(set) var isSaving: Bool = false
+    /// A returned update did not confirm the requested audience.
+    private(set) var visibilityNeedsConfirmation = false
+    // Keep the form locked after success until the view dismisses.
+    private var hasCompletedSave = false
     var errorMessage: String?
+    // A snapshot belongs to this view model and may only be executed once.
+    @ObservationIgnored private var activeSaveID: UUID?
+    @ObservationIgnored private var saveExecutionStarted = false
+    @ObservationIgnored private var editGeneration: UInt64 = 0
 
     // MARK: - Field Limits (mirror server)
 
@@ -84,8 +113,21 @@ final class EditLocationViewModel {
             .filter { !$0.isEmpty }
     }
 
-    var canSave: Bool {
-        !isSaving && !locationName.isEmpty
+    var canEdit: Bool { !isSaving && !hasCompletedSave && activeSaveID == nil }
+
+    var canSave: Bool { canEdit && !locationName.isEmpty }
+
+    /// Ignore stale control callbacks once a save locks the form.
+    func editableBinding<Value>(_ binding: Binding<Value>) -> Binding<Value> {
+        let generation = editGeneration
+        return Binding(
+            get: { binding.wrappedValue },
+            set: { [weak self] value, transaction in
+                guard let self, self.canEdit, self.editGeneration == generation else { return }
+                binding.transaction(transaction).wrappedValue = value
+            }
+        )
+        .transaction(binding.transaction)
     }
 
     // MARK: - Form Population
@@ -107,7 +149,8 @@ final class EditLocationViewModel {
         color = location.color ?? ""
         caption = location.caption ?? ""
         tagsText = (location.tags ?? []).joined(separator: ", ")
-        visibility = location.visibility ?? "private"
+        visibility = location.confirmedVisibility
+        visibilityWasEdited = false
 
         if let date = location.productionDate {
             hasProductionDate = true
@@ -136,12 +179,14 @@ final class EditLocationViewModel {
     }
 
     func markPhotoForDeletion(_ id: Int) {
+        guard canEdit else { return }
         if !photosToDelete.contains(id) {
             photosToDelete.append(id)
         }
     }
 
     func undoAllPhotoDeletions() {
+        guard canEdit else { return }
         photosToDelete.removeAll()
     }
 
@@ -149,6 +194,11 @@ final class EditLocationViewModel {
 
     /// Apply the per-field character limits — call from `.onChange` modifiers in the view.
     func enforceLimits() {
+        guard canEdit else { return }
+        applyLimits()
+    }
+
+    private func applyLimits() {
         if locationName.count > Self.nameLimit { locationName = String(locationName.prefix(Self.nameLimit)) }
         if details.count > Self.textLimit500 { details = String(details.prefix(Self.textLimit500)) }
         if productionNotes.count > Self.textLimit500 { productionNotes = String(productionNotes.prefix(Self.textLimit500)) }
@@ -159,14 +209,8 @@ final class EditLocationViewModel {
         if caption.count > Self.textLimit200 { caption = String(caption.prefix(Self.textLimit200)) }
     }
 
-    // MARK: - Save
-
-    /// Save all changes. Returns the updated `Location` on success, `nil` on failure.
-    func saveChanges() async -> Location? {
-        isSaving = true
-        errorMessage = nil
-        defer { isSaving = false }
-
+    /// Build a PATCH body without changing an untouched visibility.
+    func makeUpdateRequest() -> UpdateLocationRequest {
         // Build production date string (ISO 8601 full-date)
         var productionDateString: String?
         if hasProductionDate {
@@ -175,7 +219,7 @@ final class EditLocationViewModel {
             productionDateString = formatter.string(from: productionDate)
         }
 
-        let request = UpdateLocationRequest(
+        return UpdateLocationRequest(
             name: locationName,
             notes: notes.isEmpty ? nil : notes,
             type: locationType,
@@ -191,11 +235,45 @@ final class EditLocationViewModel {
             isFavorite: isFavorite,
             personalRating: personalRating > 0 ? personalRating : nil,
             color: color.isEmpty ? nil : color,
-            visibility: visibility
+            visibility: visibilityWasEdited && visibility?.isConfirmed == true ? visibility : nil,
+            expectedVisibilityVersion: visibilityWasEdited ? location.visibilityVersion : nil,
+            expectedUserSaveId: visibilityWasEdited ? location.userSaveId : nil
         )
+    }
+
+    // MARK: - Save
+
+    /// An explicit audience is confirmed only by the returned server value.
+    nonisolated static func confirmsVisibility(_ requested: LocationVisibility?, in updated: Location) -> Bool {
+        guard let requested else { return true }
+        guard let returned = updated.confirmedVisibility else { return false }
+        return returned == requested
+    }
+
+    /// Start saving and capture the form before an asynchronous task is launched.
+    func beginSave() -> PreparedSave? {
+        guard canSave, activeSaveID == nil else { return nil }
+        let id = UUID()
+        editGeneration &+= 1
+        activeSaveID = id
+        isSaving = true
+        errorMessage = nil
+        visibilityNeedsConfirmation = false
+        // Normalize under the lock before capturing the single-use snapshot.
+        applyLimits()
+        return PreparedSave(request: makeUpdateRequest(), photoIDs: photosToDelete, id: id)
+    }
+
+    /// Return the server's updated location even if its audience is unconfirmed.
+    func saveChanges(_ prepared: PreparedSave) async -> Location? {
+        guard activeSaveID == prepared.id, !saveExecutionStarted else { return nil }
+        saveExecutionStarted = true
+        defer {
+            finishSave(prepared)
+        }
 
         // Step 1: Delete marked photos
-        for photoId in photosToDelete {
+        for photoId in prepared.photoIDs {
             let success = await LocationStore.shared.deletePhoto(photoId: photoId, from: location)
             if !success {
                 #if DEBUG
@@ -205,11 +283,25 @@ final class EditLocationViewModel {
         }
 
         // Step 2: Update location fields
-        if let updated = await LocationStore.shared.updateLocation(location, request: request) {
+        if let updated = await LocationStore.shared.updateLocation(location, request: prepared.request) {
+            if Self.confirmsVisibility(prepared.request.visibility, in: updated) {
+                hasCompletedSave = true
+            } else {
+                visibilityNeedsConfirmation = true
+            }
             return updated
         } else {
             errorMessage = LocationStore.shared.errorMessage
             return nil
         }
+    }
+
+    /// End this save's lock; bindings captured before or during it stay stale.
+    func finishSave(_ prepared: PreparedSave) {
+        guard activeSaveID == prepared.id else { return }
+        editGeneration &+= 1
+        activeSaveID = nil
+        saveExecutionStarted = false
+        isSaving = false
     }
 }
