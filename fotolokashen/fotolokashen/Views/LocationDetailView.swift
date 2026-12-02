@@ -224,14 +224,15 @@ struct LocationDetailView: View {
                         // Share button (uses creator's username from location)
                         if let username = currentLocation.creator?.username,
                            let url = URL(string: "https://fotolokashen.com/\(username)/locations/\(currentLocation.id)") {
-                            ShareLink(
-                                item: url,
-                                subject: Text(currentLocation.name),
-                                message: Text(currentLocation.address ?? "")
+                            LocationShareButton(
+                                url: url,
+                                name: currentLocation.name,
+                                address: currentLocation.address,
+                                visibility: displayedVisibility,
+                                isOwner: true
                             ) {
                                 Image(systemName: AppIcons.share)
                             }
-                            .accessibilityLabel("Share \(currentLocation.name)")
                         }
 
                         // Edit button
@@ -256,14 +257,15 @@ struct LocationDetailView: View {
             if isReadOnly, let username = ownerUsername, let locId = socialLocationId,
                let url = URL(string: "https://fotolokashen.com/\(username)/locations/\(locId)") {
                 ToolbarItem(placement: .primaryAction) {
-                    ShareLink(
-                        item: url,
-                        subject: Text(currentLocation.name),
-                        message: Text(currentLocation.address ?? "")
+                    LocationShareButton(
+                        url: url,
+                        name: currentLocation.name,
+                        address: currentLocation.address,
+                        visibility: displayedVisibility,
+                        isOwner: false
                     ) {
                         Image(systemName: AppIcons.share)
                     }
-                    .accessibilityLabel("Share \(currentLocation.name)")
                 }
             }
         }

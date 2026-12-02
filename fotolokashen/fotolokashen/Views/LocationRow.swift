@@ -67,10 +67,12 @@ struct LocationRow: View {
                     // Share button (top-right)
                     if let username = location.creator?.username,
                        let url = URL(string: "https://fotolokashen.com/\(username)/locations/\(location.id)") {
-                        ShareLink(
-                            item: url,
-                            subject: Text(location.name),
-                            message: Text(location.address ?? "")
+                        LocationShareButton(
+                            url: url,
+                            name: location.name,
+                            address: location.address,
+                            visibility: location.confirmedVisibility,
+                            isOwner: !showAttribution
                         ) {
                             Image(systemName: AppIcons.share)
                                 .font(.subheadline)
@@ -79,8 +81,9 @@ struct LocationRow: View {
                                 .padding(8)
                                 .background(.black.opacity(0.4))
                                 .clipShape(Circle())
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
-                        .accessibilityLabel("Share \(location.name)")
                         .buttonStyle(.plain)
                     }
                 }
