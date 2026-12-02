@@ -162,8 +162,10 @@ struct CameraView: View {
                     }
                     Spacer()
                 }
-                .padding(.top, geo.safeAreaInsets.top + 8)
-                .padding(.horizontal, 16)
+                // Landscape moves the Dynamic Island/rounded corners to the sides and drops the top inset.
+                .padding(.top, max(geo.safeAreaInsets.top + 8, 16))
+                .padding(.leading, geo.safeAreaInsets.leading + 16)
+                .padding(.trailing, geo.safeAreaInsets.trailing + 16)
 
                 // Capture flash overlay
                 if session.captureFlash {
@@ -200,6 +202,8 @@ struct CameraView: View {
                             captures: session.sessionCaptures,
                             onRemove: { session.removeCapture($0) }
                         )
+                        .padding(.leading, geo.safeAreaInsets.leading)
+                        .padding(.trailing, geo.safeAreaInsets.trailing)
                     }
 
                     // Zoom dial or zoom pill

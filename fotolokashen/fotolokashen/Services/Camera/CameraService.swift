@@ -17,8 +17,8 @@ final class CameraService: NSObject {
     /// Published alongside capturedImage so CameraSessionViewModel can write it to disk directly.
     var capturedPhotoData: Data?
     var errorMessage: String?
-    /// Current flash mode: .auto → .on → .off (B4)
-    var flashMode: AVCaptureDevice.FlashMode = .auto
+    /// Current flash mode, off by default; cycles .auto → .on → .off (B4)
+    var flashMode: AVCaptureDevice.FlashMode = .off
     /// Whether the device is using the front camera (B3)
     var isUsingFrontCamera = false
     var isSessionReady = false

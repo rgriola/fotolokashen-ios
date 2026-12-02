@@ -14,12 +14,6 @@ struct AboutView: View {
 
     var body: some View {
         Form {
-            // ── App Info ──────────────────────────────────────────────────
-            Section("App Info") {
-                LabeledContent("Version", value: appVersion)
-                LabeledContent("Build", value: buildNumber)
-            }
-
             // ── Links ─────────────────────────────────────────────────────
             Section("Legal") {
 
@@ -57,6 +51,7 @@ struct AboutView: View {
                     }
                 }
             }
+
 
             // ── Credits ───────────────────────────────────────────────────
             Section {

@@ -130,10 +130,12 @@ struct MapView: View {
            // .navigationTitle("Map")
            // .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $selectedLocation) { location in
-                LocationDetailView(location: location)
+                LocationDetailSheet(locationDetailView: LocationDetailView(location: location))
             }
             .sheet(item: $selectedReadOnlyContext) { context in
-                LocationDetailView(readOnlyContext: context)
+                LocationDetailSheet(
+                    locationDetailView: LocationDetailView(readOnlyContext: context)
+                )
             }
         }
         .task {

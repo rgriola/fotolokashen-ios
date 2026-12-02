@@ -151,7 +151,7 @@ struct ExposureSlider: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            Image(systemName: AppIcons.sunMaxFill)
+            Image(systemName: "sun.max.fill")
                 .font(.caption2)
                 .dynamicTypeSize(...CameraHUD.maxDynamicTypeSize)
                 .foregroundStyle(Color.yellow.opacity(0.8))
@@ -196,10 +196,10 @@ struct ExposureSlider: View {
                 }
             }
 
-            Image(systemName: AppIcons.sunMinFill)
+            Image(systemName: "sun.max.circle.fill")
                 .font(.caption2)
                 .dynamicTypeSize(...CameraHUD.maxDynamicTypeSize)
-                .foregroundStyle(Color.yellow.opacity(0.5))
+                .foregroundStyle(Color.yellow)
                 .accessibilityHidden(true)
         }
     }
@@ -360,9 +360,9 @@ struct CameraGPSBadge: View {
     @ViewBuilder
     private var coordinateLines: some View {
         if showCoordinates, let loc = location {
-            Text(String(format: "%.4f", loc.coordinate.latitude) + ",")
+            Text(String(format: "%.3f", loc.coordinate.latitude) + ",")
                 .font(.system(.caption, design: .monospaced))
-            Text(String(format: "%.4f", loc.coordinate.longitude))
+            Text(String(format: "%.3f", loc.coordinate.longitude))
                 .font(.system(.caption, design: .monospaced))
             Text("±\(Int(loc.horizontalAccuracy))m")
                 .font(.caption2)
@@ -374,7 +374,7 @@ struct CameraGPSBadge: View {
         guard let location else { return "GPS unavailable" }
         guard showCoordinates else { return "GPS available" }
         return String(
-            format: "%.4f, %.4f ±%dm",
+            format: "%.3f, %.3f ±%dm",
             location.coordinate.latitude,
             location.coordinate.longitude,
             Int(location.horizontalAccuracy)
@@ -383,10 +383,10 @@ struct CameraGPSBadge: View {
 
     private var accessibilityValue: String {
         guard showCoordinates, let location else {
-            return location == nil ? "Waiting for location" : "Coordinates hidden"
+            return location == nil ? "Waiting for Location" : "Coordinates hidden"
         }
         return String(
-            format: "%.4f, %.4f, accuracy plus or minus %d meters",
+            format: "%.3f, %.3f, accuracy plus or minus %d meters",
             location.coordinate.latitude,
             location.coordinate.longitude,
             Int(location.horizontalAccuracy)
@@ -417,6 +417,7 @@ struct CameraPermissionDeniedView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.large)
         }
         .padding()
     }
@@ -469,6 +470,8 @@ struct CameraThumbnailStrip: View {
                     }
                 }
                 .padding(.horizontal, 16)
+                // Keeps the offset remove buttons' full 44pt targets inside the scroll bounds.
+                .padding(.vertical, 4)
             }
             .frame(height: 64)
             .padding(.bottom, 8)
