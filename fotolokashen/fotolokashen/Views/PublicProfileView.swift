@@ -19,6 +19,8 @@ struct PublicProfileView: View {
     @State private var showFollowers = false
     @State private var showFollowing = false
     @State private var selectedLocation: SocialLocation?
+    @State private var locationIDToRestoreFocus: Int?
+    @AccessibilityFocusState private var focusedLocationID: Int?
 
     var body: some View {
         ScrollView {
@@ -72,19 +74,17 @@ struct PublicProfileView: View {
                     }
             }
         }
-        .sheet(item: $selectedLocation) { socialLocation in
-            NavigationStack {
-                LocationDetailView(
+        .sheet(
+            item: $selectedLocation,
+            onDismiss: restoreLocationAccessibilityFocus
+        ) { socialLocation in
+            LocationDetailSheet(
+                locationDetailView: LocationDetailView(
                     socialLocation: socialLocation,
                     ownerUsername: username,
                     ownerDisplayName: profile?.name ?? username
                 )
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Done") { selectedLocation = nil }
-                    }
-                }
-            }
+            )
         }
         .overlay {
             if isLoadingProfile {
@@ -257,11 +257,13 @@ struct PublicProfileView: View {
                 ], spacing: 6) {
                     ForEach(locations) { socialLocation in
                         Button {
+                            locationIDToRestoreFocus = socialLocation.id
                             selectedLocation = socialLocation
                         } label: {
                             locationCard(socialLocation)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityFocused($focusedLocationID, equals: socialLocation.id)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -347,6 +349,12 @@ struct PublicProfileView: View {
                     .lineLimit(1)
             }
         }
+    }
+
+    private func restoreLocationAccessibilityFocus() {
+        guard let locationID = locationIDToRestoreFocus else { return }
+        focusedLocationID = locationID
+        locationIDToRestoreFocus = nil
     }
 
     // MARK: - Actions

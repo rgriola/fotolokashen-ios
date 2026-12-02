@@ -7,7 +7,7 @@ nonisolated struct User: Codable, Identifiable {
     let username: String
     let firstName: String?
     let lastName: String?
-    let dateOfBirth: String?  // ISO date string YYYY-MM-DD
+    let dateOfBirth: String?  // Calendar date or ISO8601 timestamp
     let avatar: String?
     let bannerImage: String?
     let bio: String?
@@ -18,7 +18,7 @@ nonisolated struct User: Codable, Identifiable {
     let isActive: Bool?
     let isAdmin: Bool?
     let role: String?
-    let createdAt: String?
+    private(set) var createdAt: String?
     let updatedAt: String?
 
     // Preferences
@@ -45,6 +45,12 @@ nonisolated struct User: Codable, Identifiable {
     let onboardingCompleted: Bool?
     let termsAcceptedAt: String?
     let termsVersion: String?
+
+    /// PATCH responses omit this immutable field; never carry it across accounts.
+    mutating func preserveCreatedAt(from previous: User) {
+        guard id == previous.id, createdAt == nil else { return }
+        createdAt = previous.createdAt
+    }
 
     // MARK: - Computed Properties
 

@@ -184,6 +184,8 @@ enum AppIcons {
     /// Location coordinates
     static let coordinates = "location.circle"
 
+    static let arrowshapeDownFill = "arrowshape.down.fill"
+
     static let airplane = "airplane"
     static let antennaRadiowavesLeftAndRight = "antenna.radiowaves.left.and.right"
     static let archivebox = "archivebox"

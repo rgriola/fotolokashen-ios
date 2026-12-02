@@ -12,7 +12,14 @@ final class AuthService: TokenRefreshing {
     // MARK: - Observable Properties
     
     var isAuthenticated = false
-    var currentUser: User?
+    var currentUser: User? {
+        didSet {
+            guard var user = currentUser, let previous = oldValue,
+                  user.id == previous.id, user.createdAt == nil, previous.createdAt != nil else { return }
+            user.preserveCreatedAt(from: previous)
+            currentUser = user
+        }
+    }
     var isLoading = false
     var errorMessage: String?
     var awaitingVerification = false
@@ -743,6 +750,7 @@ extension AuthService {
         lastCompletedCodeExchange = code
         currentUser = tokenResponse.user
         finishAuthentication()
+        await fetchCurrentUser()
         Log.auth.notice("OAuth sign-in completed")
     }
     
@@ -800,6 +808,7 @@ extension AuthService {
             
             currentUser = tokenResponse.user
             finishAuthentication()
+            await fetchCurrentUser()
             Log.auth.notice("Verification auto-login completed")
             
         } catch {

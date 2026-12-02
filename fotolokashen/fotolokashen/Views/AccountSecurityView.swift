@@ -67,14 +67,24 @@ struct AccountSecurityView: View {
                     }
                     
                     // Date of birth
-                    if let dob = user.dateOfBirth {
-                        ProfileDetailRow(label: "Birthday", value: formatDateOfBirth(dob))
-                    }
+                    ProfileDetailRow(
+                        label: "Birthday",
+                        value: ProfileDate.birthday(from: user.dateOfBirth).map(ProfileDate.display) ?? "Not set"
+                    )
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Birthday")
+                    .accessibilityValue(ProfileDate.birthday(from: user.dateOfBirth).map { ProfileDate.spokenDate($0) } ?? "Not set")
 
                     Divider()
 
                     // Joined date
-                    ProfileDetailRow(label: "Joined", value: formatDate(user.createdAt))
+                    ProfileDetailRow(
+                        label: "Joined",
+                        value: ProfileDate.joined(from: user.createdAt).map(ProfileDate.display) ?? "Unavailable"
+                    )
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Joined")
+                    .accessibilityValue(ProfileDate.joined(from: user.createdAt).map { ProfileDate.spokenDate($0) } ?? "Unavailable")
                 }
                 .padding(.vertical, 4)
             }
@@ -181,33 +191,6 @@ struct AccountSecurityView: View {
             errorText = error.localizedDescription
             showingError = true
         }
-    }
-
-    private func formatDate(_ dateString: String?) -> String {
-        guard let dateString else { return "—" }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: dateString) { return formatOutput(date) }
-        formatter.formatOptions = [.withInternetDateTime]
-        if let date = formatter.date(from: dateString) { return formatOutput(date) }
-        return dateString
-    }
-
-    private func formatDateOfBirth(_ dobString: String) -> String {
-        // Input: YYYY-MM-DD
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        guard let date = formatter.date(from: dobString) else { return dobString }
-        formatter.dateStyle = .long
-        formatter.timeStyle = .none
-        return formatter.string(from: date)
-    }
-
-    private func formatOutput(_ date: Date) -> String {
-        let display = DateFormatter()
-        display.dateStyle = .medium
-        display.timeStyle = .none
-        return display.string(from: date)
     }
 }
 

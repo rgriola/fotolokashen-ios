@@ -81,9 +81,11 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
 
         await sut.autoLoginWithToken("stub-verification-token")
 
-        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/auto-login"])
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/auto-login", "/api/v1/users/me"])
         XCTAssertTrue(sut.isAuthenticated)
         XCTAssertEqual(sut.currentUser?.id, 1)
+        XCTAssertEqual(sut.currentUser?.dateOfBirth, "1990-07-14T00:00:00.000Z")
+        XCTAssertEqual(sut.currentUser?.createdAt, "2024-03-05T12:34:56.789Z")
         XCTAssertFalse(sut.canStartInteractiveAuth)
         XCTAssertFalse(sut.isLoading)
         XCTAssertNil(sut.errorMessage)
@@ -97,11 +99,88 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
 
         await sut.autoLoginWithToken("another-verification")
 
-        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/auto-login"])
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/auto-login", "/api/v1/users/me"])
         XCTAssertTrue(sut.isAuthenticated)
         XCTAssertEqual(sut.currentUser?.id, 1)
         XCTAssertFalse(sut.isLoading)
         XCTAssertNil(sut.errorMessage)
+    }
+
+    func testVerificationProfileHydrationFailureRetainsMinimalAuthenticatedUser() async {
+        let sut = AuthService(apiClient: makeStubbedAPIClient())
+        await waitForInitialRestore(sut)
+        CountingTokenExchangeStub.failProfileRequests()
+
+        await sut.autoLoginWithToken("stub-verification-token")
+
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/auto-login", "/api/v1/users/me"])
+        XCTAssertTrue(sut.isAuthenticated)
+        XCTAssertEqual(sut.currentUser?.id, 1)
+        XCTAssertNil(sut.currentUser?.dateOfBirth)
+        XCTAssertNil(sut.currentUser?.createdAt)
+        XCTAssertNil(sut.errorMessage)
+        XCTAssertFalse(sut.isLoading)
+    }
+
+    func testLateVerificationHydrationCannotRestoreSignedOutUser() async throws {
+        let sut = AuthService(apiClient: makeStubbedAPIClient())
+        await waitForInitialRestore(sut)
+        let started = expectation(description: "Login hydration received")
+        let release = CountingTokenExchangeStub.holdNextResponse(for: "/api/v1/users/me", started: started)
+        async let login: Void = sut.autoLoginWithToken("stub-verification-token")
+        await fulfillment(of: [started], timeout: 2)
+
+        do {
+            defer { release.signal() }
+            XCTAssertTrue(sut.isAuthenticated)
+            XCTAssertNil(sut.currentUser?.dateOfBirth)
+            try KeychainService.shared.clearTokens()
+            let signedOut = expectation(description: "Missing credentials signed the user out")
+            let waiter = ObservationWaiter(sut, \.isAuthenticated, fulfilling: signedOut) { !$0 }
+            defer { waiter.cancel() }
+            sut.checkAuthStatus()
+            await fulfillment(of: [signedOut], timeout: 2)
+        }
+
+        await login
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/auto-login", "/api/v1/users/me"])
+        XCTAssertFalse(sut.isAuthenticated)
+        XCTAssertNil(sut.currentUser)
+    }
+
+    func testSameUserPartialReplacementKeepsJoinedButHonorsExplicitNilBirthday() async throws {
+        let sut = AuthService(apiClient: makeStubbedAPIClient())
+        await waitForInitialRestore(sut)
+        let full = try JSONDecoder().decode(V1MeResponse.self, from: Data(CountingTokenExchangeStub.profileJSON.utf8)).user
+        sut.currentUser = full
+
+        let partial = #"{"id":1,"email":"user@example.com","username":"updated","dateOfBirth":null}"#
+        sut.currentUser = try JSONDecoder().decode(User.self, from: Data(partial.utf8))
+
+        XCTAssertEqual(sut.currentUser?.createdAt, full.createdAt)
+        XCTAssertNil(sut.currentUser?.dateOfBirth)
+        XCTAssertEqual(sut.currentUser?.username, "updated")
+
+        let newDate = #"{"id":1,"email":"user@example.com","username":"updated","createdAt":"2024-03-06T00:00:00Z"}"#
+        sut.currentUser = try JSONDecoder().decode(User.self, from: Data(newDate.utf8))
+        XCTAssertEqual(sut.currentUser?.createdAt, "2024-03-06T00:00:00Z")
+    }
+
+    func testJoinedDateIsNotCopiedBetweenUsersOrAcrossNil() async throws {
+        let sut = AuthService(apiClient: makeStubbedAPIClient())
+        await waitForInitialRestore(sut)
+        let full = try JSONDecoder().decode(V1MeResponse.self, from: Data(CountingTokenExchangeStub.profileJSON.utf8)).user
+        sut.currentUser = full
+        let differentUser = #"{"id":2,"email":"other@example.com","username":"other"}"#
+        sut.currentUser = try JSONDecoder().decode(User.self, from: Data(differentUser.utf8))
+        XCTAssertNil(sut.currentUser?.createdAt)
+
+        sut.currentUser = full
+        sut.currentUser = nil
+        XCTAssertNil(sut.currentUser)
+        let sameIDWithoutDates = try JSONDecoder().decode(TokenResponse.self, from: Data(CountingTokenExchangeStub.tokenJSON.utf8)).user
+        sut.currentUser = sameIDWithoutDates
+        XCTAssertNil(sut.currentUser?.createdAt)
     }
 
     func testLateProfileResponseCannotRepopulateUserAfterCredentialsDisappear() async throws {
@@ -128,12 +207,29 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
         }
 
         await profile
-        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/auto-login", "/api/v1/users/me"])
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/auto-login", "/api/v1/users/me", "/api/v1/users/me"])
         XCTAssertFalse(sut.isAuthenticated)
         XCTAssertNil(sut.currentUser)
     }
 
     #if DEBUG
+    func testOAuthProfileHydrationFailureRetainsMinimalAuthenticatedUser() async {
+        let sut = AuthService(apiClient: makeStubbedAPIClient())
+        await waitForInitialRestore(sut)
+        sut.debugSeedCodeVerifierForTesting("test-code-verifier")
+        CountingTokenExchangeStub.failProfileRequests()
+
+        await sut.handleExternalCallback(url: callbackURL)
+
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/oauth/token", "/api/v1/users/me"])
+        XCTAssertTrue(sut.isAuthenticated)
+        XCTAssertEqual(sut.currentUser?.id, 1)
+        XCTAssertNil(sut.currentUser?.dateOfBirth)
+        XCTAssertNil(sut.currentUser?.createdAt)
+        XCTAssertNil(sut.errorMessage)
+        XCTAssertFalse(sut.isLoading)
+    }
+
     func testRestoredSessionDismissesOwnedBrowserAndKeepsInteractiveAuthClosed() async throws {
         let response = try JSONDecoder().decode(TokenResponse.self, from: Data(CountingTokenExchangeStub.tokenJSON.utf8))
         try KeychainService.shared.saveToken(OAuthToken(from: response))
@@ -178,7 +274,7 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
 
         release.signal()
         await exchange
-        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/oauth/token"])
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/oauth/token", "/api/v1/users/me"])
         XCTAssertEqual(dismissals, 0, "The system already dismissed the browser")
         XCTAssertTrue(sut.isAuthenticated)
         XCTAssertEqual(sut.currentUser?.id, 1)
@@ -201,7 +297,7 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
 
         sut.debugSeedCodeVerifierForTesting("fresh-verifier", onCancel: { dismissals += 1 })
         await sut.handleExternalCallback(url: callbackURL)
-        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/oauth/token"])
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/oauth/token", "/api/v1/users/me"])
         XCTAssertEqual(dismissals, 2)
         XCTAssertTrue(sut.isAuthenticated)
         XCTAssertFalse(sut.isLoading)
@@ -220,9 +316,11 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
                                                  error: ASWebAuthenticationSessionError(.canceledLogin))
 
         XCTAssertEqual(dismissals, 1)
-        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/oauth/token"])
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/oauth/token", "/api/v1/users/me"])
         XCTAssertTrue(sut.isAuthenticated)
         XCTAssertEqual(sut.currentUser?.id, 1)
+        XCTAssertEqual(sut.currentUser?.dateOfBirth, "1990-07-14T00:00:00.000Z")
+        XCTAssertEqual(sut.currentUser?.createdAt, "2024-03-05T12:34:56.789Z")
         XCTAssertFalse(sut.isLoading)
         XCTAssertNil(sut.errorMessage)
     }
@@ -237,7 +335,7 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
         await sut.handleExternalCallback(url: callbackURL)
 
         XCTAssertEqual(dismissals, 1)
-        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/auto-login"])
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/auto-login", "/api/v1/users/me"])
         XCTAssertTrue(sut.isAuthenticated)
         XCTAssertEqual(sut.currentUser?.id, 1)
         XCTAssertFalse(sut.isLoading)
@@ -271,7 +369,7 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
         await sut.handleWebAuthSessionCompletion(attemptID: newID, callbackURL: callbackURL, error: nil)
 
         XCTAssertEqual(dismissals, 0, "A native browser completion is already dismissed by the system")
-        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/oauth/token"])
+        XCTAssertEqual(CountingTokenExchangeStub.requestPaths, ["/api/auth/oauth/token", "/api/v1/users/me"])
         XCTAssertTrue(sut.isAuthenticated)
         XCTAssertFalse(sut.isLoading)
         XCTAssertNil(sut.errorMessage)
@@ -289,8 +387,8 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
         _ = await (first, second)
 
         XCTAssertEqual(
-            CountingTokenExchangeStub.requestCount, 1,
-            "A duplicate OAuth callback for the same code must not trigger a second token request"
+            CountingTokenExchangeStub.requestCount, 2,
+            "A duplicate OAuth callback must produce only one token request and one profile hydration"
         )
         XCTAssertTrue(sut.isAuthenticated)
         XCTAssertEqual(sut.currentUser?.id, 1)
@@ -307,7 +405,7 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
         sut.debugSeedCodeVerifierForTesting("test-code-verifier")
 
         await sut.handleCallback(url: callbackURL)
-        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 1)
+        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 2)
         XCTAssertNil(sut.errorMessage)
 
         // Second delivery path for the same redirect, now that the first
@@ -315,8 +413,8 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
         await sut.handleCallback(url: callbackURL)
 
         XCTAssertEqual(
-            CountingTokenExchangeStub.requestCount, 1,
-            "A late duplicate OAuth callback must not trigger a second token request"
+            CountingTokenExchangeStub.requestCount, 2,
+            "A late duplicate OAuth callback must not trigger another token request or hydration"
         )
         XCTAssertNil(
             sut.errorMessage,
@@ -330,7 +428,7 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
         sut.debugSeedCodeVerifierForTesting("test-code-verifier")
 
         await sut.handleCallback(url: callbackURL)
-        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 1)
+        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 2)
 
         // A later, independent login (new code, new verifier) must not be
         // suppressed by the earlier call's now-finished in-flight guard.
@@ -338,7 +436,7 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
         let secondURL = URL(string: "fotolokashen://oauth-callback?code=another-auth-code&state=another-state")!
         await sut.handleCallback(url: secondURL)
 
-        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 2)
+        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 4)
     }
 
     func testAuthorizationURLContainsOAuthState() throws {
@@ -363,7 +461,7 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
 
         await sut.handleCallback(url: callback)
 
-        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 1)
+        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 2)
         XCTAssertTrue(sut.isAuthenticated)
         XCTAssertNil(sut.errorMessage)
     }
@@ -503,12 +601,12 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
         sut.debugSeedCodeVerifierForTesting("test-code-verifier")
 
         await sut.handleWebAuthSessionCompletion(callbackURL: callbackURL, error: nil)
-        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 1)
+        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 2)
 
         let crafted = URL(string: "fotolokashen://oauth-callback?code=attacker-code")!
         await sut.handleExternalCallback(url: crafted)
 
-        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 1)
+        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 2)
         XCTAssertNil(sut.errorMessage)
     }
 
@@ -522,7 +620,7 @@ final class AuthServiceOAuthCallbackTests: XCTestCase {
         async let session: Void = sut.handleWebAuthSessionCompletion(callbackURL: callbackURL, error: nil)
         _ = await (external, session)
 
-        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 1)
+        XCTAssertEqual(CountingTokenExchangeStub.requestCount, 2)
         XCTAssertTrue(sut.isAuthenticated)
         XCTAssertNil(sut.errorMessage)
     }
@@ -545,6 +643,11 @@ final class CountingTokenExchangeStub: URLProtocol {
 
     private static let nextGate = Mutex<ResponseGate?>(nil)
     private static let paths = Mutex<[String]>([])
+    private static let profileStatus = Mutex<Int>(200)
+
+    static func failProfileRequests() {
+        profileStatus.withLock { $0 = 503 }
+    }
 
     static func holdNextResponse(for path: String, started: XCTestExpectation) -> DispatchSemaphore {
         let gate = ResponseGate(path: path, started: started)
@@ -563,6 +666,7 @@ final class CountingTokenExchangeStub: URLProtocol {
     static func reset() {
         paths.withLock { $0.removeAll() }
         nextGate.withLock { $0 = nil }
+        profileStatus.withLock { $0 = 200 }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -577,6 +681,11 @@ final class CountingTokenExchangeStub: URLProtocol {
           "scope": "read write",
           "user": { "id": 1, "email": "user@example.com", "username": "testuser" }
         }
+        """
+
+    static let profileJSON = """
+        {"user":{"id":1,"email":"user@example.com","username":"testuser",
+        "dateOfBirth":"1990-07-14T00:00:00.000Z","createdAt":"2024-03-05T12:34:56.789Z"}}
         """
 
     override func startLoading() {
@@ -602,7 +711,7 @@ final class CountingTokenExchangeStub: URLProtocol {
         case "/api/auth/oauth/token", "/api/auth/auto-login":
             json = Self.tokenJSON
         case "/api/v1/users/me":
-            json = #"{"user":{"id":1,"email":"user@example.com","username":"testuser"}}"#
+            json = Self.profileJSON
         default:
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             return
@@ -610,7 +719,7 @@ final class CountingTokenExchangeStub: URLProtocol {
 
         let httpResponse = HTTPURLResponse(
             url: request.url!,
-            statusCode: 200,
+            statusCode: path == "/api/v1/users/me" ? Self.profileStatus.withLock { $0 } : 200,
             httpVersion: "HTTP/1.1",
             headerFields: ["Content-Type": "application/json"]
         )!

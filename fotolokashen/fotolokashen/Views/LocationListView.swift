@@ -49,6 +49,7 @@ struct LocationListView: View {
                         locationList
                     }
                 }
+                .frame(maxHeight: .infinity)
             }
             .toolbar(.hidden, for: .navigationBar)
             .refreshable {
@@ -435,26 +436,25 @@ struct LocationListView: View {
     
     private var emptyStateView: some View {
         VStack(spacing: 20) {
-            Image(systemName: searchText.isEmpty ? AppIcons.mappinSlash : AppIcons.search)
+            Image(systemName: searchText.isEmpty ? AppIcons.cameraFill : AppIcons.search)
                 .font(.system(size: 60))
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(Color.brand)
             
-            Text(searchText.isEmpty ? "No Locations Yet" : "No Results")
+            Text(searchText.isEmpty ? "Create A Location" : "No Results")
                 .font(.title2)
                 .fontWeight(.semibold)
             
-            Text(searchText.isEmpty ? "Go to the Capture tab to add your first location" : "Try a different search term")
+            Text(searchText.isEmpty ? "Use Create Tab Below to Start" : "Try a different search term")
                 .font(.subheadline)
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(Color.black)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal)
             
             if searchText.isEmpty {
                 HStack {
-                    Image(systemName: AppIcons.cameraFill)
-                    Text("Use the Capture tab below")
+                    Image(systemName: AppIcons.arrowshapeDownFill)
                 }
-                .font(.headline)
+                .font(.largeTitle)
                 .foregroundStyle(Color.brand)
                 .padding(.top)
             }

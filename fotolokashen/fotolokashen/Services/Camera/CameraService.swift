@@ -17,8 +17,8 @@ final class CameraService: NSObject {
     /// Published alongside capturedImage so CameraSessionViewModel can write it to disk directly.
     var capturedPhotoData: Data?
     var errorMessage: String?
-    /// Current flash mode: .auto → .on → .off (B4)
-    var flashMode: AVCaptureDevice.FlashMode = .auto
+    /// Current flash mode, off by default; cycles .auto → .on → .off (B4)
+    var flashMode: AVCaptureDevice.FlashMode = .off
     /// Whether the device is using the front camera (B3)
     var isUsingFrontCamera = false
     var isSessionReady = false
@@ -178,6 +178,8 @@ final class CameraService: NSObject {
 
     /// Set exposure compensation bias (in EV)
     func setExposureBias(_ bias: Float) {
+        // Move the slider now; the device's bounded value confirms it after AVFoundation applies it.
+        currentExposureBias = min(max(bias, minBias), maxBias)
         sessionController.setExposureBias(bias) { [weak self] result in
             guard let (bias, revision) = result else { return }
             Task { @MainActor [weak self] in

@@ -74,18 +74,7 @@ struct NotificationPreferencesView: View {
     }
 
     private func savePreferences() async {
-        // Reuse profile update to save the emailNotifications flag
-        let user = authService.currentUser
-        let request = ProfileUpdateRequest(
-            firstName: user?.firstName,
-            lastName: user?.lastName,
-            bio: user?.bio,
-            city: user?.city,
-            country: user?.country,
-            language: user?.language,
-            timezone: user?.timezone,
-            emailNotifications: emailNotifications
-        )
+        let request = ProfileUpdateRequest(emailNotifications: emailNotifications)
         do {
             let updatedUser = try await userService.updateProfile(request)
             authService.currentUser = updatedUser

@@ -25,6 +25,7 @@ struct CameraView: View {
     // Focus indicator
     @State private var focusPoint: CGPoint?
     @State private var showFocusSquare = false
+    @State private var isFocusActive = false
     @State private var focusHUDTask: Task<Void, Never>?
 
     // Exposure
@@ -50,6 +51,8 @@ struct CameraView: View {
 
     var body: some View {
         GeometryReader { geo in
+            let canvasSize = fullCanvasSize(in: geo)
+
             ZStack {
                 // Camera preview (full screen)
                 if cameraService.isAuthorized && cameraService.isSessionReady {
@@ -67,8 +70,8 @@ struct CameraView: View {
                                     pinchBaseZoom = cameraService.currentZoom
                                 }
                         )
-                        .onTapGesture { location in
-                            handleTapToFocus(at: location, in: geo.size)
+                        .onTapGesture(coordinateSpace: .named("cameraHUD")) { location in
+                            handleTapToFocus(at: location, in: canvasSize)
                         }
                 } else if cameraService.isAuthorized && !cameraService.isSessionReady {
                     VStack(spacing: 20) {
@@ -86,8 +89,9 @@ struct CameraView: View {
 
                 // --- Focus square ---
                 if showFocusSquare, let point = focusPoint {
-                    FocusSquareView()
+                    FocusSquareView(isActive: isFocusActive)
                         .position(point)
+                        .accessibilityHidden(true)
                 }
 
                 // --- Exposure slider (right side, appears after tap-to-focus) ---
@@ -98,10 +102,13 @@ struct CameraView: View {
                             set: { cameraService.setExposureBias($0) }
                         ),
                         minBias: cameraService.minExposureBias,
-                        maxBias: cameraService.maxExposureBias
+                        maxBias: cameraService.maxExposureBias,
+                        frameWidth: exposureSliderFrameWidth(in: geo),
+                        frameHeight: exposureSliderFrameHeight(in: geo),
+                        onDragStateChanged: handleExposureDragStateChanged,
+                        onAccessibilityAdjustment: restartFocusHUDTimeout
                     )
-                    .position(x: min(max(point.x + 60, 40), geo.size.width - 40),
-                              y: point.y)
+                    .position(exposureSliderPosition(for: point, in: geo))
                     .transition(.opacity)
                 }
 
@@ -162,8 +169,10 @@ struct CameraView: View {
                     }
                     Spacer()
                 }
-                .padding(.top, geo.safeAreaInsets.top + 8)
-                .padding(.horizontal, 16)
+                // Landscape moves the Dynamic Island/rounded corners to the sides and drops the top inset.
+                .padding(.top, max(geo.safeAreaInsets.top + 8, 16))
+                .padding(.leading, geo.safeAreaInsets.leading + 16)
+                .padding(.trailing, geo.safeAreaInsets.trailing + 16)
 
                 // Capture flash overlay
                 if session.captureFlash {
@@ -200,6 +209,8 @@ struct CameraView: View {
                             captures: session.sessionCaptures,
                             onRemove: { session.removeCapture($0) }
                         )
+                        .padding(.leading, geo.safeAreaInsets.leading)
+                        .padding(.trailing, geo.safeAreaInsets.trailing)
                     }
 
                     // Zoom dial or zoom pill
@@ -287,9 +298,9 @@ struct CameraView: View {
                     }
                     .padding(.bottom, geo.safeAreaInsets.bottom + 20)
                 }
-
             }
             .ignoresSafeArea()
+            .coordinateSpace(name: "cameraHUD")
         }
         .alert("Error", isPresented: $showingError) {
             Button("OK", role: .cancel) { }
@@ -311,6 +322,7 @@ struct CameraView: View {
         }
         .onDisappear {
             focusHUDTask?.cancel()
+            focusHUDTask = nil
             cameraService.stopSession()
             locationManager.stopTracking()
         }
@@ -380,27 +392,109 @@ struct CameraView: View {
         // Show focus square
         focusPoint = point
         showFocusSquare = true
+        isFocusActive = true
         showExposureSlider = true
 
+        restartFocusHUDTimeout()
+    }
+
+    private func handleExposureDragStateChanged(_ isDragging: Bool) {
+        if isDragging {
+            focusHUDTask?.cancel()
+            focusHUDTask = nil
+        } else {
+            restartFocusHUDTimeout()
+        }
+    }
+
+    private func restartFocusHUDTimeout() {
         focusHUDTask?.cancel()
         focusHUDTask = Task { @MainActor in
             do {
-                try await Task.sleep(for: .milliseconds(2500))
+                try await Task.sleep(for: .seconds(2))
             } catch {
                 return
             }
+            guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.3)) {
-                showFocusSquare = false
-            }
-            do {
-                try await Task.sleep(for: .milliseconds(1500))
-            } catch {
-                return
-            }
-            withAnimation(.easeOut(duration: 0.3)) {
+                isFocusActive = false
                 showExposureSlider = false
             }
         }
+    }
+
+    private func exposureSliderPosition(for point: CGPoint, in geometry: GeometryProxy) -> CGPoint {
+        let canvasSize = fullCanvasSize(in: geometry)
+        let sliderWidth = exposureSliderFrameWidth(in: geometry)
+        let sliderHeight = exposureSliderFrameHeight(in: geometry)
+        let halfWidth = sliderWidth / 2
+        let halfHeight = sliderHeight / 2
+
+        let availableWidth = canvasSize.width
+            - geometry.safeAreaInsets.trailing
+            - geometry.safeAreaInsets.leading
+        let minX: CGFloat
+        let maxX: CGFloat
+        if availableWidth >= sliderWidth {
+            minX = geometry.safeAreaInsets.leading + halfWidth
+            maxX = canvasSize.width - geometry.safeAreaInsets.trailing - halfWidth
+        } else {
+            minX = canvasSize.width / 2
+            maxX = minX
+        }
+        let focusSquareHalfWidth: CGFloat = 35
+        let sliderSeparation: CGFloat = 3
+        let centerOffset = focusSquareHalfWidth + halfWidth + sliderSeparation
+        let rightX = point.x + centerOffset
+        let leftX = point.x - centerOffset
+        let rightFits = rightX >= minX && rightX <= maxX
+        let leftFits = leftX >= minX && leftX <= maxX
+        let sliderCenterX = rightFits
+            ? rightX
+            : leftFits
+                ? leftX
+                : min(max(rightX, minX), maxX)
+
+        let fullMinY = geometry.safeAreaInsets.top + halfHeight
+        let fullMaxY = canvasSize.height - geometry.safeAreaInsets.bottom - halfHeight
+        let topHUDHeight: CGFloat = 72 + (session.sessionCaptures.isEmpty ? 0 : 52)
+        let bottomHUDHeight: CGFloat = 170 + (session.sessionCaptures.isEmpty ? 0 : 72)
+        let hudMinY = geometry.safeAreaInsets.top + topHUDHeight + halfHeight
+        let hudMaxY = canvasSize.height - geometry.safeAreaInsets.bottom - bottomHUDHeight - halfHeight
+        let canAvoidHUDs = hudMinY <= hudMaxY
+        let canFitVisibleArea = fullMinY <= fullMaxY
+        let minY = canAvoidHUDs ? hudMinY : canFitVisibleArea ? fullMinY : canvasSize.height / 2
+        let maxY = canAvoidHUDs ? hudMaxY : canFitVisibleArea ? fullMaxY : minY
+        let sliderCenterY = min(max(point.y, minY), maxY)
+
+        return CGPoint(x: sliderCenterX, y: sliderCenterY)
+    }
+
+    private func exposureSliderFrameWidth(in geometry: GeometryProxy) -> CGFloat {
+        let canvasSize = fullCanvasSize(in: geometry)
+        let availableWidth = canvasSize.width
+            - geometry.safeAreaInsets.leading
+            - geometry.safeAreaInsets.trailing
+        return min(44, max(1, availableWidth))
+    }
+
+    private func exposureSliderFrameHeight(in geometry: GeometryProxy) -> CGFloat {
+        let canvasSize = fullCanvasSize(in: geometry)
+        let availableHeight = canvasSize.height
+            - geometry.safeAreaInsets.top
+            - geometry.safeAreaInsets.bottom
+        return min(180, max(0, availableHeight))
+    }
+
+    private func fullCanvasSize(in geometry: GeometryProxy) -> CGSize {
+        CGSize(
+            width: geometry.size.width
+                + geometry.safeAreaInsets.leading
+                + geometry.safeAreaInsets.trailing,
+            height: geometry.size.height
+                + geometry.safeAreaInsets.top
+                + geometry.safeAreaInsets.bottom
+        )
     }
 
     // MARK: - Camera Setup & Capture

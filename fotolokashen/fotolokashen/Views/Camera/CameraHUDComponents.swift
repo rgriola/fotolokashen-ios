@@ -110,6 +110,8 @@ struct CameraZoomPill: View {
 
 /// Yellow focus square that animates in, like native iOS Camera.
 struct FocusSquareView: View {
+    var isActive = true
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var scale: CGFloat = 1.4
     @State private var opacity: Double = 1.0
@@ -119,7 +121,7 @@ struct FocusSquareView: View {
             .stroke(Color.yellow, lineWidth: 1.5)
             .frame(width: 70, height: 70)
             .scaleEffect(scale)
-            .opacity(opacity)
+            .opacity(opacity * (isActive ? 1 : 0.35))
             .onAppear {
                 guard !reduceMotion else {
                     scale = 1.0
@@ -146,16 +148,34 @@ struct ExposureSlider: View {
     @Binding var bias: Float
     let minBias: Float
     let maxBias: Float
+    let frameWidth: CGFloat
+    let frameHeight: CGFloat
+    let onDragStateChanged: (Bool) -> Void
+    let onAccessibilityAdjustment: () -> Void
 
-    private let sliderHeight: CGFloat = 140
+    @GestureState private var isDragging = false
+
+    private var showsEndCaps: Bool {
+        frameHeight >= 48
+    }
+
+    private var sliderHeight: CGFloat {
+        max(1, frameHeight - (showsEndCaps ? 36 : 0))
+    }
+
+    private var thumbDiameter: CGFloat {
+        min(16, min(frameWidth, sliderHeight))
+    }
 
     var body: some View {
-        VStack(spacing: 6) {
-            Image(systemName: AppIcons.sunMaxFill)
-                .font(.caption2)
-                .dynamicTypeSize(...CameraHUD.maxDynamicTypeSize)
-                .foregroundStyle(Color.yellow.opacity(0.8))
-                .accessibilityHidden(true)
+        VStack(spacing: showsEndCaps ? 6 : 0) {
+            if showsEndCaps {
+                Image(systemName: "sun.max.fill")
+                    .font(.caption2)
+                    .dynamicTypeSize(...CameraHUD.maxDynamicTypeSize)
+                    .foregroundStyle(Color.yellow.opacity(0.8))
+                    .accessibilityHidden(true)
+            }
 
             ZStack(alignment: .center) {
                 Capsule()
@@ -164,13 +184,16 @@ struct ExposureSlider: View {
 
                 Circle()
                     .fill(Color.yellow)
-                    .frame(width: 16, height: 16)
+                    .frame(width: thumbDiameter, height: thumbDiameter)
                     .offset(y: thumbOffset)
             }
-            .frame(width: 44, height: sliderHeight)
+            .frame(width: frameWidth, height: sliderHeight)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($isDragging) { _, state, _ in
+                        state = true
+                    }
                     .onChanged { value in
                         let half = sliderHeight / 2
                         let clamped = min(max(value.location.y - half, -half), half)
@@ -182,42 +205,62 @@ struct ExposureSlider: View {
                     }
             )
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Exposure")
-            .accessibilityValue("\(bias.formatted(.number.precision(.fractionLength(1)))) EV")
+            .accessibilityLabel("Exposure compensation")
+            .accessibilityValue(accessibilityValue)
             .accessibilityHint("Swipe up or down to adjust exposure.")
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment:
-                    bias = min(bias + 0.1, exposureRange.upperBound)
+                    bias = min(clampedBias + 0.1, exposureRange.upperBound)
+                    onAccessibilityAdjustment()
                 case .decrement:
-                    bias = max(bias - 0.1, exposureRange.lowerBound)
+                    bias = max(clampedBias - 0.1, exposureRange.lowerBound)
+                    onAccessibilityAdjustment()
                 @unknown default:
                     break
                 }
             }
 
-            Image(systemName: AppIcons.sunMinFill)
-                .font(.caption2)
-                .dynamicTypeSize(...CameraHUD.maxDynamicTypeSize)
-                .foregroundStyle(Color.yellow.opacity(0.5))
-                .accessibilityHidden(true)
+            if showsEndCaps {
+                Image(systemName: "sun.max.circle.fill")
+                    .font(.caption2)
+                    .dynamicTypeSize(...CameraHUD.maxDynamicTypeSize)
+                    .foregroundStyle(Color.yellow)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(width: frameWidth, height: frameHeight)
+        .contentShape(Rectangle())
+        .onChange(of: isDragging) { _, dragging in
+            onDragStateChanged(dragging)
         }
     }
 
     private var practicalMaxBias: Float {
-        max(0, min(maxBias, 4.0))
+        min(max(abs(minBias), abs(maxBias)), 4.0)
     }
 
     private var exposureRange: ClosedRange<Float> {
         let lowerBound = max(minBias, -practicalMaxBias)
-        let upperBound = max(lowerBound, practicalMaxBias)
-        return lowerBound...upperBound
+        let upperBound = min(maxBias, practicalMaxBias)
+        return min(lowerBound, upperBound)...max(lowerBound, upperBound)
     }
 
     private var thumbOffset: CGFloat {
         guard practicalMaxBias > 0 else { return 0 }
-        let normalised = CGFloat(bias / practicalMaxBias)
-        return -normalised * (sliderHeight / 2)
+        let normalised = CGFloat(clampedBias / practicalMaxBias)
+        let travel = max(0, (sliderHeight - thumbDiameter) / 2)
+        return min(max(-normalised * travel, -travel), travel)
+    }
+
+    private var clampedBias: Float {
+        min(max(bias, exposureRange.lowerBound), exposureRange.upperBound)
+    }
+
+    private var accessibilityValue: String {
+        let sign = bias < 0 ? "−" : "+"
+        let value = abs(bias).formatted(.number.precision(.fractionLength(1)))
+        return "\(sign)\(value) EV"
     }
 }
 
@@ -360,9 +403,9 @@ struct CameraGPSBadge: View {
     @ViewBuilder
     private var coordinateLines: some View {
         if showCoordinates, let loc = location {
-            Text(String(format: "%.4f", loc.coordinate.latitude) + ",")
+            Text(String(format: "%.3f", loc.coordinate.latitude) + ",")
                 .font(.system(.caption, design: .monospaced))
-            Text(String(format: "%.4f", loc.coordinate.longitude))
+            Text(String(format: "%.3f", loc.coordinate.longitude))
                 .font(.system(.caption, design: .monospaced))
             Text("±\(Int(loc.horizontalAccuracy))m")
                 .font(.caption2)
@@ -374,7 +417,7 @@ struct CameraGPSBadge: View {
         guard let location else { return "GPS unavailable" }
         guard showCoordinates else { return "GPS available" }
         return String(
-            format: "%.4f, %.4f ±%dm",
+            format: "%.3f, %.3f ±%dm",
             location.coordinate.latitude,
             location.coordinate.longitude,
             Int(location.horizontalAccuracy)
@@ -383,10 +426,10 @@ struct CameraGPSBadge: View {
 
     private var accessibilityValue: String {
         guard showCoordinates, let location else {
-            return location == nil ? "Waiting for location" : "Coordinates hidden"
+            return location == nil ? "Waiting for Location" : "Coordinates Hidden"
         }
         return String(
-            format: "%.4f, %.4f, accuracy plus or minus %d meters",
+            format: "%.3f, %.3f, accuracy plus or minus %d meters",
             location.coordinate.latitude,
             location.coordinate.longitude,
             Int(location.horizontalAccuracy)
@@ -417,6 +460,7 @@ struct CameraPermissionDeniedView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.large)
         }
         .padding()
     }
@@ -469,6 +513,8 @@ struct CameraThumbnailStrip: View {
                     }
                 }
                 .padding(.horizontal, 16)
+                // Keeps the offset remove buttons' full 44pt targets inside the scroll bounds.
+                .padding(.vertical, 4)
             }
             .frame(height: 64)
             .padding(.bottom, 8)

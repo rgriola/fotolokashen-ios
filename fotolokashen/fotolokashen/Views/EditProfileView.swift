@@ -10,13 +10,9 @@ struct EditProfileView: View {
     @Environment(\.dismiss) private var dismiss
 
     // Form fields
-    @State private var firstName = ""
-    @State private var lastName = ""
-    @State private var bio = ""
-    @State private var city = ""
-    @State private var state = ""
-    @State private var country = ""
-    @State private var dateOfBirth: Date?
+    @State private var fields = ProfileEditFields()
+    @State private var sourceFields: ProfileEditFields?
+    @State private var birthday = BirthdayDraft()
     @State private var showDatePicker = false
 
     // Image picker state
@@ -67,6 +63,9 @@ struct EditProfileView: View {
             }
         }
         .onAppear { loadUserData() }
+        .onChange(of: currentSourceFields) { _, source in
+            hydrateUserData(from: source)
+        }
         .modifier(
             ProfileImagePickerPresentation(
                 showingAvatarPicker: $showingAvatarPicker,
@@ -209,25 +208,25 @@ struct EditProfileView: View {
     private var profileFieldsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(title: "Personal Info", icon: AppIcons.personFill)
-            FormField(label: "First Name", text: $firstName, placeholder: "First name", maxLength: 50)
-            FormField(label: "Last Name", text: $lastName, placeholder: "Last name", maxLength: 50)
-            FormField(label: "Bio", text: $bio, placeholder: "Tell others about yourself...", isMultiline: true, maxLength: 500)
+            FormField(label: "First Name", text: $fields.firstName, placeholder: "First name", maxLength: 50)
+            FormField(label: "Last Name", text: $fields.lastName, placeholder: "Last name", maxLength: 50)
+            FormField(label: "Bio", text: $fields.bio, placeholder: "Tell others about yourself...", isMultiline: true, maxLength: 500)
         }
-        .onChange(of: firstName) { _, _ in checkForChanges() }
-        .onChange(of: lastName) { _, _ in checkForChanges() }
-        .onChange(of: bio) { _, _ in checkForChanges() }
+        .onChange(of: fields.firstName) { _, _ in checkForChanges() }
+        .onChange(of: fields.lastName) { _, _ in checkForChanges() }
+        .onChange(of: fields.bio) { _, _ in checkForChanges() }
     }
 
     private var locationSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(title: "Location", icon: AppIcons.mapPin)
-            FormField(label: "City", text: $city, placeholder: "City", maxLength: 100)
-            FormField(label: "State / Province", text: $state, placeholder: "State or Province", maxLength: 100)
-            FormField(label: "Country", text: $country, placeholder: "Country", maxLength: 100)
+            FormField(label: "City", text: $fields.city, placeholder: "City", maxLength: 100)
+            FormField(label: "State / Province", text: $fields.state, placeholder: "State or Province", maxLength: 100)
+            FormField(label: "Country", text: $fields.country, placeholder: "Country", maxLength: 100)
         }
-        .onChange(of: city) { _, _ in checkForChanges() }
-        .onChange(of: state) { _, _ in checkForChanges() }
-        .onChange(of: country) { _, _ in checkForChanges() }
+        .onChange(of: fields.city) { _, _ in checkForChanges() }
+        .onChange(of: fields.state) { _, _ in checkForChanges() }
+        .onChange(of: fields.country) { _, _ in checkForChanges() }
     }
 
     private var birthdaySection: some View {
@@ -238,89 +237,93 @@ struct EditProfileView: View {
                 showDatePicker.toggle()
             } label: {
                 HStack {
-                    Text(dateOfBirth.map { formatDOBDisplay($0) } ?? "Not set")
-                        .foregroundStyle(dateOfBirth == nil ? Color.secondary : Color.primary)
+                    Text(birthday.date.map(ProfileDate.display) ?? "Not set")
+                        .foregroundStyle(birthday.date == nil ? Color.secondary : Color.primary)
                     Spacer()
                     Image(systemName: AppIcons.chevronDown)
                         .foregroundStyle(Color.secondary)
                         .font(.caption)
+                        .accessibilityHidden(true)
                 }
                 .padding(.vertical, 8)
                 .padding(.horizontal, 12)
                 .background(Color(.systemGray6))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
+            .accessibilityLabel("Birthday")
+            .accessibilityValue(birthday.date.map { ProfileDate.spokenDate($0) } ?? "Not set")
+            .accessibilityHint(showDatePicker ? "Hides the birthday date picker." : "Shows the date picker to set or change your birthday.")
 
             if showDatePicker {
                 DatePicker(
-                    "",
+                    "Birthday",
                     selection: Binding(
-                        get: { dateOfBirth ?? Calendar.current.date(byAdding: .year, value: -25, to: Date())! },
-                        set: { dateOfBirth = $0; checkForChanges() }
+                        get: { birthday.date ?? ProfileDate.calendar.date(byAdding: .year, value: -25, to: Date())! },
+                        set: { birthday.select($0); checkForChanges() }
                     ),
                     in: ...Date(),
                     displayedComponents: .date
                 )
                 .datePickerStyle(.graphical)
+                .environment(\.calendar, ProfileDate.calendar)
+                .environment(\.timeZone, ProfileDate.timeZone)
                 .tint(.brand)
-                .onChange(of: dateOfBirth) { _, _ in checkForChanges() }
             }
         }
     }
 
     // MARK: - Actions
 
+    private var currentSourceFields: ProfileEditFields? {
+        authService.currentUser.map { ProfileEditFields(user: $0) }
+    }
+
     private func loadUserData() {
-        guard let user = authService.currentUser else { return }
-        firstName = user.firstName ?? ""
-        lastName = user.lastName ?? ""
-        bio = user.bio ?? ""
-        city = user.city ?? ""
-        state = user.state ?? ""
-        country = user.country ?? ""
-        // Parse DOB from YYYY-MM-DD
-        if let dobString = user.dateOfBirth {
-            let fmt = DateFormatter()
-            fmt.dateFormat = "yyyy-MM-dd"
-            dateOfBirth = fmt.date(from: dobString)
+        sourceFields = currentSourceFields
+        fields = sourceFields ?? ProfileEditFields()
+        birthday.reset(from: sourceFields?.dateOfBirth)
+        checkForChanges()
+    }
+
+    private func hydrateUserData(from source: ProfileEditFields?) {
+        fields.hydrate(from: source, previousSource: sourceFields)
+        if let source, let previous = sourceFields, source.userID == previous.userID {
+            birthday.hydrate(from: source.dateOfBirth)
+        } else {
+            birthday.reset(from: source?.dateOfBirth)
+            showDatePicker = false
         }
+        sourceFields = source
+        checkForChanges()
     }
 
     private func checkForChanges() {
-        guard let user = authService.currentUser else { return }
-        // Compare DOB as YYYY-MM-DD string
-        let currentDOB: String? = dateOfBirth.map {
-            let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd"
-            return fmt.string(from: $0)
+        guard let sourceFields else {
+            hasChanges = false
+            return
         }
-        hasChanges = firstName != (user.firstName ?? "")
-            || lastName != (user.lastName ?? "")
-            || bio != (user.bio ?? "")
-            || city != (user.city ?? "")
-            || state != (user.state ?? "")
-            || country != (user.country ?? "")
-            || currentDOB != user.dateOfBirth
+        hasChanges = fields != sourceFields || birthday.hasChanges
     }
 
     private func saveProfile() async {
-        // Encode DOB as YYYY-MM-DD string
-        let dobString: String? = dateOfBirth.map {
-            let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd"
-            return fmt.string(from: $0)
-        }
         // Sanitize: strip URLs from free-text fields (matches server-side sanitizeUserInput)
         let request = ProfileUpdateRequest(
-            firstName: firstName.isEmpty ? nil : stripURLs(firstName),
-            lastName: lastName.isEmpty ? nil : stripURLs(lastName),
-            dateOfBirth: dobString,
-            bio: bio.isEmpty ? nil : stripURLs(bio),
-            city: city.isEmpty ? nil : stripURLs(city),
-            state: state.isEmpty ? nil : stripURLs(state),
-            country: country.isEmpty ? nil : stripURLs(country)
+            firstName: fields.firstName.isEmpty ? nil : stripURLs(fields.firstName),
+            lastName: fields.lastName.isEmpty ? nil : stripURLs(fields.lastName),
+            dateOfBirth: birthday.valueToSave,
+            bio: fields.bio.isEmpty ? nil : stripURLs(fields.bio),
+            city: fields.city.isEmpty ? nil : stripURLs(fields.city),
+            state: fields.state.isEmpty ? nil : stripURLs(fields.state),
+            country: fields.country.isEmpty ? nil : stripURLs(fields.country)
         )
         do {
             let updatedUser = try await userService.updateProfile(request)
             authService.currentUser = updatedUser
+            // PATCH returns a partial user; refetch so birthday and joined date stay authoritative.
+            await authService.fetchCurrentUser()
+            loadUserData()
             hasChanges = false
             showingSaveSuccess = true
         } catch {
@@ -335,13 +338,6 @@ struct EditProfileView: View {
         let pattern = #"https?://\S+"#
         return text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func formatDOBDisplay(_ date: Date) -> String {
-        let fmt = DateFormatter()
-        fmt.dateStyle = .long
-        fmt.timeStyle = .none
-        return fmt.string(from: date)
     }
 
     private func uploadAvatar(_ image: UIImage) async {
