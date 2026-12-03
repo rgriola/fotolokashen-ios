@@ -186,7 +186,6 @@ struct LocationShareManagementView: View {
         } message: { _ in
             Text(
                 "This link will no longer resolve the location. "
-                    + ShareVisibilityWarning.photoAccessDisclosure
             )
         }
         .sheet(

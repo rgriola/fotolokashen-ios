@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 import UIKit
 
@@ -27,11 +28,90 @@ struct PublicShareLocationView: View {
                             Text(type)
                                 .font(.subheadline)
                                 .foregroundStyle(Color.secondary)
+                                .accessibilityLabel("Type: \(type)")
                         }
 
                         if let address = location.address, !address.isEmpty {
                             Label(address, systemImage: AppIcons.mappin)
                                 .font(.body)
+                                .accessibilityLabel("Address: \(address)")
+                        }
+
+                        if let details = nonEmpty(location.details) {
+                            PublicShareContentSection(title: "Details") {
+                                Text(details)
+                                    .font(.body)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+
+                        if let caption = nonEmpty(location.caption) {
+                            PublicShareContentSection(title: "Sharer's Caption") {
+                                Text(caption)
+                                    .font(.body)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+
+                        if let notes = nonEmpty(location.productionNotes) {
+                            PublicShareContentSection(title: "Production Notes") {
+                                Text(notes)
+                                    .font(.body)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+
+                        if hasLogistics(location) {
+                            PublicShareContentSection(title: "Logistics") {
+                                if let value = nonEmpty(location.access) {
+                                    DetailRow(label: "Access", value: value)
+                                        .accessibilityElement(children: .combine)
+                                }
+                                if let value = nonEmpty(location.entryPoint) {
+                                    DetailRow(label: "Entry Point", value: value)
+                                        .accessibilityElement(children: .combine)
+                                }
+                                if let value = nonEmpty(location.parking) {
+                                    DetailRow(label: "Parking", value: value)
+                                        .accessibilityElement(children: .combine)
+                                }
+                                if let value = nonEmpty(location.bestTimeOfDay) {
+                                    DetailRow(label: "Best Time of Day", value: value)
+                                        .accessibilityElement(children: .combine)
+                                }
+                                if let value = nonEmpty(location.indoorOutdoor) {
+                                    DetailRow(label: "Indoor/Outdoor", value: value)
+                                        .accessibilityElement(children: .combine)
+                                }
+                                if let value = nonEmpty(location.operatingHours) {
+                                    DetailRow(label: "Operating Hours", value: value)
+                                        .accessibilityElement(children: .combine)
+                                }
+                            }
+                        }
+
+                        if hasPermitInformation(location) {
+                            PublicShareContentSection(title: "Permits") {
+                                if let isRequired = location.permitRequired {
+                                    DetailRow(label: "Permit Required", value: isRequired ? "Yes" : "No")
+                                        .accessibilityElement(children: .combine)
+                                }
+                                if let value = location.permitCost.flatMap(formatPermitCost) {
+                                    DetailRow(label: "Permit Cost", value: value)
+                                        .accessibilityElement(children: .combine)
+                                }
+                                if let value = nonEmpty(location.restrictions) {
+                                    DetailRow(label: "Restrictions", value: value)
+                                        .accessibilityElement(children: .combine)
+                                }
+                            }
+                        }
+
+                        if let productionDate = formattedProductionDate(location.productionDate) {
+                            PublicShareContentSection(title: "Production Date") {
+                                Text(productionDate)
+                                    .font(.body)
+                            }
                         }
 
                         ForEach(location.photos.sorted { $0.isPrimary && !$1.isPrimary }) { photo in
@@ -91,6 +171,66 @@ struct PublicShareLocationView: View {
             guard resolutionID == requestID, !Task.isCancelled else { return }
             isUnavailable = true
         }
+    }
+
+    private func nonEmpty(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func hasLogistics(_ location: PublicSharedLocation) -> Bool {
+        [
+            location.access,
+            location.entryPoint,
+            location.parking,
+            location.bestTimeOfDay,
+            location.indoorOutdoor,
+            location.operatingHours
+        ].contains { nonEmpty($0) != nil }
+    }
+
+    private func hasPermitInformation(_ location: PublicSharedLocation) -> Bool {
+        location.permitRequired != nil ||
+            location.permitCost.flatMap(formatPermitCost) != nil ||
+            nonEmpty(location.restrictions) != nil
+    }
+
+    private func formatPermitCost(_ cost: Double) -> String? {
+        guard cost.isFinite else { return nil }
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.minimumFractionDigits = 2
+        formatter.maximumFractionDigits = 2
+        return formatter.string(from: NSNumber(value: cost))
+    }
+
+    private func formattedProductionDate(_ value: String?) -> String? {
+        guard let value = nonEmpty(value),
+              let date = ProfileDate.birthday(from: value) else {
+            return nil
+        }
+        return ProfileDate.spokenDate(date)
+    }
+}
+
+private struct PublicShareContentSection<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

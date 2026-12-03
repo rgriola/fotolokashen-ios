@@ -2,14 +2,11 @@ import Foundation
 
 /// Describes the bearer-link access granted independently of location visibility.
 enum ShareVisibilityWarning {
-    static let photoAccessDisclosure =
-        "Signed photo links typically expire after about an hour, but revoking or expiring a share link does NOT "
-        + "guarantee that photos become inaccessible. Raw ImageKit URLs or previously obtained original photo URLs "
-        + "may remain accessible indefinitely until additional restrictions on unsigned access are enabled."
 
+    
+    
     static let publicDisclosure =
-        "Anyone with this link can view the location without signing in, even if its normal visibility is restricted, "
-        + "for up to 7 days or until you revoke it. " + photoAccessDisclosure
+        "This link can be viewed by anyone without signing in. It is good for 7 days."
 
     static func warning(for visibility: LocationVisibility?) -> AppError? {
         guard let visibility, visibility.isConfirmed else {
