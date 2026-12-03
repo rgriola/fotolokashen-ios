@@ -213,6 +213,10 @@ final class DataManager {
         )
         return try modelContext.fetch(descriptor)
     }
+
+    func saveQueueChanges() throws {
+        try modelContext.save()
+    }
     
     /// Remove photo from queue after successful upload
     func removeFromQueue(_ photo: OfflinePhoto) throws {

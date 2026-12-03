@@ -2,6 +2,10 @@ import Foundation
 import Network
 import Observation
 
+extension Notification.Name {
+    static let networkConnected = Notification.Name("NetworkConnected")
+}
+
 /// Monitors network connectivity status
 @Observable
 @MainActor
@@ -43,8 +47,12 @@ final class NetworkMonitor {
             let connectionType = path.availableInterfaces.first?.type
             DispatchQueue.main.async {
                 guard let self else { return }
+                let wasConnected = self.isConnected
                 self.isConnected = isConnected
                 self.connectionType = connectionType
+                if isConnected && !wasConnected {
+                    NotificationCenter.default.post(name: .networkConnected, object: nil)
+                }
 
                 if ConfigLoader.shared.enableDebugLogging {
                     let status = isConnected ? "Connected" : "Disconnected"

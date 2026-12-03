@@ -101,6 +101,30 @@ nonisolated final class InfrastructureObservationTests: XCTestCase {
     }
 
     @MainActor
+    func testOfflinePhotoRateLimitDeferralPreservesRetryBudgetAndPersistsDeadline() throws {
+        let schema = Schema([OfflinePhoto.self])
+        let configuration = ModelConfiguration(
+            "OfflinePhotoRateLimitTests",
+            schema: schema,
+            isStoredInMemoryOnly: true
+        )
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        let dataManager = DataManager(modelContainer: container)
+        let photo = OfflinePhoto(imageData: Data([1]), locationId: 7)
+        let now = Date(timeIntervalSince1970: 1_000)
+        let retryAt = now.addingTimeInterval(120)
+
+        try dataManager.queuePhoto(photo)
+        photo.deferRetry(until: retryAt, message: "Too many requests")
+        try dataManager.saveQueueChanges()
+
+        XCTAssertEqual(photo.retryCount, 0)
+        XCTAssertFalse(photo.isEligible(for: now))
+        XCTAssertTrue(photo.isEligible(for: retryAt))
+        XCTAssertEqual(try dataManager.fetchQueuedPhotos().first?.retryNotBefore, retryAt)
+    }
+
+    @MainActor
     func testSyncServiceStatusIsObservable() async {
         let syncService = SyncService.shared
         let initialIsSyncing = syncService.isSyncing

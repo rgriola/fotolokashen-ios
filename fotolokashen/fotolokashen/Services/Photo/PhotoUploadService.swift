@@ -28,6 +28,18 @@ final class PhotoUploadService: PhotoUploadServicing {
     private let apiClient = APIClient.shared
     private let imageCompressor = ImageCompressor()
     private let config = ConfigLoader.shared
+    private let uploadSession: URLSession
+    private let accessTokenProvider: () throws -> String?
+
+    init(
+        uploadSession: URLSession = .shared,
+        accessTokenProvider: @escaping () throws -> String? = {
+            try KeychainService.shared.getAccessToken()
+        }
+    ) {
+        self.uploadSession = uploadSession
+        self.accessTokenProvider = accessTokenProvider
+    }
     
     // MARK: - Upload Photo
     
@@ -199,7 +211,7 @@ final class PhotoUploadService: PhotoUploadServicing {
     ) async throws -> SecureUploadResponse {
         
         // Get auth token
-        guard let accessToken = try KeychainService.shared.getAccessToken() else {
+        guard let accessToken = try accessTokenProvider() else {
             throw PhotoUploadError.unauthorized
         }
         
@@ -247,7 +259,7 @@ final class PhotoUploadService: PhotoUploadServicing {
         #endif
         
         // Send request
-        let (responseData, response) = try await URLSession.shared.data(for: request)
+        let (responseData, response) = try await uploadSession.data(for: request)
         
         // Validate response
         guard let httpResponse = response as? HTTPURLResponse else {
@@ -292,6 +304,13 @@ final class PhotoUploadService: PhotoUploadServicing {
             
         case 401:
             throw PhotoUploadError.unauthorized
+
+        case 429:
+            throw APIError.rateLimited(
+                retryNotBefore: APIError.retryNotBefore(
+                    from: httpResponse.value(forHTTPHeaderField: "Retry-After")
+                )
+            )
             
         default:
             throw PhotoUploadError.serverError("Server error (\(httpResponse.statusCode))")

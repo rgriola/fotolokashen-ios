@@ -27,6 +27,9 @@ final class SyncService {
     private let locationService = LocationService()
     private let photoUploadService = PhotoUploadService()
     private let config = ConfigLoader.shared
+    private var syncRequestedWhileSyncing = false
+    private var deferredRetryTask: Task<Void, Never>?
+    private var scheduledRetryAt: Date?
     
     // MARK: - Initialization
     
@@ -40,7 +43,7 @@ final class SyncService {
     private func setupNetworkObserver() {
         // Sync when network becomes available
         Task {
-            for await _ in NotificationCenter.default.notifications(named: .init("NetworkConnected")) {
+            for await _ in NotificationCenter.default.notifications(named: .networkConnected) {
                 if networkMonitor.isConnected {
                     await syncAll()
                 }
@@ -78,6 +81,7 @@ final class SyncService {
         }
         
         guard !isSyncing else {
+            syncRequestedWhileSyncing = true
             if config.enableDebugLogging {
                 dlog("Sync", "Already syncing")
             }
@@ -106,6 +110,12 @@ final class SyncService {
         }
         
         isSyncing = false
+        if syncRequestedWhileSyncing {
+            syncRequestedWhileSyncing = false
+            Task {
+                await syncAll()
+            }
+        }
     }
     
     /// Sync locations from API to local cache
@@ -145,12 +155,22 @@ final class SyncService {
             var failedCount = 0
             
             for (index, offlinePhoto) in queuedPhotos.enumerated() {
+                guard networkMonitor.isConnected, !Task.isCancelled else {
+                    break
+                }
+
                 // Skip if exceeded retry limit
                 guard offlinePhoto.shouldRetry else {
                     if config.enableDebugLogging {
                         dlog("Sync", "Skipping photo - exceeded retry limit")
                     }
                     failedCount += 1
+                    continue
+                }
+                guard offlinePhoto.isEligible(for: Date()) else {
+                    if let retryNotBefore = offlinePhoto.retryNotBefore {
+                        scheduleDeferredPhotoRetry(at: retryNotBefore)
+                    }
                     continue
                 }
                 
@@ -184,9 +204,29 @@ final class SyncService {
                     }
                     
                 } catch {
-                    // Mark as retried
-                    offlinePhoto.markRetried()
-                    offlinePhoto.setError(error.localizedDescription)
+                    if Task.isCancelled ||
+                        error is CancellationError ||
+                        (error as? URLError)?.code == .cancelled {
+                        break
+                    }
+
+                    if let apiError = error as? APIError,
+                       case .rateLimited(let retryNotBefore) = apiError {
+                        offlinePhoto.deferRetry(
+                            until: retryNotBefore,
+                            message: error.localizedDescription
+                        )
+                        scheduleDeferredPhotoRetry(at: retryNotBefore)
+                    } else {
+                        offlinePhoto.markRetried()
+                        offlinePhoto.setError(error.localizedDescription)
+                    }
+
+                    do {
+                        try dataManager.saveQueueChanges()
+                    } catch {
+                        Log.persistence.error("Failed to persist queued photo retry state")
+                    }
                     failedCount += 1
                     
                     if config.enableDebugLogging {
@@ -194,6 +234,7 @@ final class SyncService {
                         dlog("Sync", "Retry count: \(offlinePhoto.retryCount)/3")
                     }
                 }
+
             }
             
             if config.enableDebugLogging {
@@ -205,6 +246,25 @@ final class SyncService {
                 dlog("Sync", "Photo sync failed")
             }
             // Error already logged, don't rethrow
+        }
+    }
+
+    private func scheduleDeferredPhotoRetry(at date: Date) {
+        if let scheduledRetryAt, scheduledRetryAt <= date {
+            return
+        }
+
+        deferredRetryTask?.cancel()
+        scheduledRetryAt = date
+        deferredRetryTask = Task {
+            let delay = min(7 * 24 * 60 * 60, max(0, date.timeIntervalSinceNow))
+            let nanoseconds = UInt64(delay * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nanoseconds)
+
+            guard !Task.isCancelled else { return }
+            scheduledRetryAt = nil
+            deferredRetryTask = nil
+            await syncAll()
         }
     }
     
