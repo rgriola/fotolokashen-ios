@@ -1,0 +1,148 @@
+import Foundation
+
+/// API models and operations for temporary, revocable location share links.
+nonisolated struct LocationShareService: Sendable {
+    static let shared = LocationShareService(client: .shared)
+
+    private let client: APIClient
+
+    init(client: APIClient) {
+        self.client = client
+    }
+
+    func create(locationID: Int) async throws -> CreatedLocationShare {
+        let response: CreateLocationShareResponse = try await client.post(
+            "/api/locations/\(locationID)/share",
+            authenticated: true
+        )
+        let url = try ShareLinkURLValidator.validate(response.shareUrl)
+        return CreatedLocationShare(shareId: response.shareId, url: url, expiresAt: response.expiresAt)
+    }
+
+    func list(locationID: Int) async throws -> [ManagedLocationShare] {
+        let response: LocationShareListResponse = try await client.get(
+            "/api/locations/\(locationID)/share",
+            authenticated: true
+        )
+        return response.shares
+    }
+
+    func revoke(locationID: Int, shareID: Int) async throws {
+        let response: RevokeLocationShareResponse = try await client.delete(
+            "/api/locations/\(locationID)/share/\(shareID)",
+            authenticated: true
+        )
+        guard response.success else {
+            throw LocationShareServiceError.revokeFailed
+        }
+    }
+
+    func resolve(token: String) async throws -> PublicSharedLocation {
+        guard ShareLinkURLValidator.isValidToken(token) else {
+            throw LocationShareServiceError.invalidToken
+        }
+        let response: PublicLocationShareResponse = try await client.getTransient(
+            "/api/share/\(token)"
+        )
+        return response.share
+    }
+}
+
+nonisolated struct CreatedLocationShare: Sendable {
+    let shareId: Int
+    let url: URL
+    let expiresAt: String
+}
+
+nonisolated struct ManagedLocationShare: Codable, Identifiable, Equatable, Sendable {
+    let shareId: Int
+    let createdAt: String
+    let expiresAt: String
+
+    var id: Int { shareId }
+}
+
+nonisolated struct PublicSharedLocation: Decodable, Equatable, Sendable {
+    let name: String
+    let address: String?
+    let lat: Double
+    let lng: Double
+    let type: String?
+    let photos: [PublicSharedPhoto]
+    let expiresAt: String
+
+    // Deliberately separate from Location: public bearer access never decodes owner details.
+    private enum CodingKeys: String, CodingKey {
+        case name, address, lat, lng, type, photos, expiresAt
+    }
+}
+
+nonisolated struct PublicSharedPhoto: Decodable, Equatable, Sendable, Identifiable {
+    let id: Int
+    let url: String
+    let expiresAt: String
+    let isPrimary: Bool
+}
+
+nonisolated struct CreateLocationShareResponse: Decodable, Sendable {
+    let shareId: Int
+    let shareUrl: String
+    let expiresAt: String
+}
+
+private nonisolated struct LocationShareListResponse: Decodable, Sendable {
+    let shares: [ManagedLocationShare]
+}
+
+private nonisolated struct RevokeLocationShareResponse: Decodable, Sendable {
+    let success: Bool
+    let revokedAt: String
+}
+
+nonisolated struct PublicLocationShareResponse: Decodable, Sendable {
+    let share: PublicSharedLocation
+}
+
+enum LocationShareServiceError: Error {
+    case invalidToken
+    case invalidShareURL
+    case revokeFailed
+}
+
+nonisolated enum ShareLinkURLValidator {
+    static func validate(_ value: String) throws -> URL {
+        guard let components = URLComponents(string: value),
+              components.scheme?.lowercased() == "https",
+              components.host?.lowercased() == "fotolokashen.com",
+              components.user == nil,
+              components.password == nil,
+              components.port == nil || components.port == 443,
+              components.query == nil,
+              components.fragment == nil,
+              let token = token(inPercentEncodedPath: components.percentEncodedPath),
+              let url = components.url else {
+            throw LocationShareServiceError.invalidShareURL
+        }
+
+        guard isValidToken(token) else {
+            throw LocationShareServiceError.invalidShareURL
+        }
+        return url
+    }
+
+    static func isValidToken(_ token: String) -> Bool {
+        guard (1...256).contains(token.utf8.count) else { return false }
+        return token.utf8.allSatisfy {
+            (65...90).contains($0) || (97...122).contains($0) ||
+                (48...57).contains($0) || $0 == 45 || $0 == 95
+        }
+    }
+
+    private static func token(inPercentEncodedPath path: String) -> String? {
+        let prefix = "/s/"
+        guard path.hasPrefix(prefix) else { return nil }
+        let token = String(path.dropFirst(prefix.count))
+        guard !token.isEmpty, !token.contains("/") else { return nil }
+        return token
+    }
+}

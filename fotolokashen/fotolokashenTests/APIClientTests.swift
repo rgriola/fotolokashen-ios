@@ -1,11 +1,11 @@
-import XCTest
-import Synchronization
 @testable import fotolokashen
+import Synchronization
+import XCTest
 
 /// Phase 4d — `APIClient` HTTP/decoding/error-mapping coverage via a
 /// `URLProtocol` stub injected into a custom-config session.
 ///
-/// All requests use `authenticated: false` so the Keychain isn't touched.
+/// The injected token provider keeps authenticated and public requests deterministic.
 @MainActor
 final class APIClientTests: XCTestCase {
 
@@ -18,7 +18,11 @@ final class APIClientTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [URLProtocolStub.self]
         let session = URLSession(configuration: config)
-        client = APIClient(session: session, baseURL: baseURL)
+        client = APIClient(
+            session: session,
+            baseURL: baseURL,
+            accessTokenProvider: { "test-access-token" }
+        )
     }
 
     override func tearDown() async throws {
@@ -248,6 +252,390 @@ final class APIClientTests: XCTestCase {
     }
 }
 
+extension APIClientTests {
+    // MARK: - Location Share API
+
+    func testCreateShareUsesAuthenticatedBodylessPostAndValidatesReturnedURL() async throws {
+        URLProtocolStub.stub(
+            json: #"{"shareId":7,"shareUrl":"https://fotolokashen.com/s/test_token","expiresAt":"2026-12-09T12:00:00.000Z"}"#,
+            statusCode: 201
+        )
+
+        let created = try await LocationShareService(client: client).create(locationID: 42)
+
+        XCTAssertEqual(created.shareId, 7)
+        XCTAssertEqual(created.url.absoluteString, "https://fotolokashen.com/s/test_token")
+        XCTAssertEqual(URLProtocolStub.lastRequest?.httpMethod, "POST")
+        XCTAssertEqual(
+            URLProtocolStub.lastRequest?.url?.absoluteString,
+            "https://test.fotolokashen.com/api/locations/42/share"
+        )
+        XCTAssertEqual(
+            URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Authorization"),
+            "Bearer test-access-token"
+        )
+        XCTAssertNil(URLProtocolStub.lastRequestBody)
+    }
+
+    func testShareListIsAuthenticatedAndDoesNotDecodeTokenOrURLFields() async throws {
+        URLProtocolStub.stub(
+            json: #"{"shares":[{"shareId":8,"createdAt":"2026-12-02T12:00:00Z","expiresAt":"2026-12-09T12:00:00Z","token":"unexpected-fixture-token","shareUrl":"https://fotolokashen.com/s/unexpected-fixture-token"}]}"#,
+            statusCode: 200
+        )
+
+        let shares = try await LocationShareService(client: client).list(locationID: 42)
+
+        XCTAssertEqual(shares, [
+            ManagedLocationShare(
+                shareId: 8,
+                createdAt: "2026-12-02T12:00:00Z",
+                expiresAt: "2026-12-09T12:00:00Z"
+            )
+        ])
+        XCTAssertEqual(URLProtocolStub.lastRequest?.httpMethod, "GET")
+        XCTAssertEqual(
+            URLProtocolStub.lastRequest?.url?.absoluteString,
+            "https://test.fotolokashen.com/api/locations/42/share"
+        )
+        XCTAssertEqual(
+            URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Authorization"),
+            "Bearer test-access-token"
+        )
+        XCTAssertEqual(
+            Set(Mirror(reflecting: try XCTUnwrap(shares.first)).children.compactMap(\.label)),
+            Set(["shareId", "createdAt", "expiresAt"])
+        )
+    }
+
+    func testShareRevokeUsesAuthenticatedDeleteAndChecksSuccessResponse() async throws {
+        URLProtocolStub.stub(
+            json: #"{"success":true,"revokedAt":"2026-12-02T13:00:00Z"}"#,
+            statusCode: 200
+        )
+
+        try await LocationShareService(client: client).revoke(locationID: 42, shareID: 8)
+
+        XCTAssertEqual(URLProtocolStub.lastRequest?.httpMethod, "DELETE")
+        XCTAssertEqual(
+            URLProtocolStub.lastRequest?.url?.absoluteString,
+            "https://test.fotolokashen.com/api/locations/42/share/8"
+        )
+        XCTAssertEqual(
+            URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Authorization"),
+            "Bearer test-access-token"
+        )
+        XCTAssertNil(URLProtocolStub.lastRequestBody)
+    }
+
+    func testOwnerShareOperationsFailLocallyWithoutCredentials() async {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [URLProtocolStub.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let unauthenticatedClient = APIClient(
+            session: session, baseURL: baseURL, accessTokenProvider: { nil }
+        )
+        let service = LocationShareService(client: unauthenticatedClient)
+        let operations: [() async throws -> Void] = [
+            { _ = try await service.create(locationID: 42) },
+            { _ = try await service.list(locationID: 42) },
+            { try await service.revoke(locationID: 42, shareID: 8) }
+        ]
+        for operation in operations {
+            do {
+                try await operation()
+                XCTFail("Owner operations require authentication")
+            } catch APIError.unauthorized {
+                XCTAssertEqual(URLProtocolStub.requestCount, 0)
+            } catch {
+                XCTFail("Expected local unauthorized error")
+            }
+        }
+    }
+
+    func testCreateRejectsAnUnapprovedShareURLFromTheServer() async {
+        URLProtocolStub.stub(
+            json: #"{"shareId":7,"shareUrl":"https://attacker.example.test/s/fixture","expiresAt":"2026-12-09T12:00:00Z"}"#,
+            statusCode: 201
+        )
+        do {
+            _ = try await LocationShareService(client: client).create(locationID: 42)
+            XCTFail("Server share URLs must pass the canonical host allowlist")
+        } catch LocationShareServiceError.invalidShareURL {
+            XCTAssertEqual(URLProtocolStub.requestCount, 1)
+        } catch {
+            XCTFail("Expected invalid share URL error")
+        }
+    }
+
+    func testShareRevokeDoesNotTreatFalseSuccessAsRevoked() async {
+        URLProtocolStub.stub(
+            json: #"{"success":false,"revokedAt":"2026-12-02T13:00:00Z"}"#, statusCode: 200
+        )
+        do {
+            try await LocationShareService(client: client).revoke(locationID: 42, shareID: 8)
+            XCTFail("A false success response is not a successful revocation")
+        } catch LocationShareServiceError.revokeFailed {
+            XCTAssertEqual(URLProtocolStub.requestCount, 1)
+        } catch {
+            XCTFail("Expected revoke failure")
+        }
+    }
+
+    func testPublicShareResolutionUsesExactSafePayloadWithoutAuthentication() async throws {
+        URLProtocolStub.stub(
+            json: #"{"share":{"name":"Pier","address":"101 Shore Road","lat":40.123,"lng":-73.4,"type":"Beach","expiresAt":"2026-12-09T12:00:00Z","photos":[{"id":7,"url":"https://images.example.test/photo.jpg?exp=1","expiresAt":"2026-12-02T14:00:00Z","isPrimary":true}],"contactInfo":"private fixture","permitInfo":"private fixture","notes":"private fixture","location":{"id":42,"notes":"private fixture"}}}"#,
+            statusCode: 200
+        )
+
+        let location = try await LocationShareService(client: client).resolve(token: "abc_token")
+
+        XCTAssertEqual(location.name, "Pier")
+        XCTAssertEqual(location.address, "101 Shore Road")
+        XCTAssertEqual(location.lat, 40.123)
+        XCTAssertEqual(location.lng, -73.4)
+        XCTAssertEqual(location.type, "Beach")
+        XCTAssertEqual(location.expiresAt, "2026-12-09T12:00:00Z")
+        XCTAssertEqual(
+            Set(Mirror(reflecting: location).children.compactMap(\.label)),
+            Set(["name", "address", "lat", "lng", "type", "photos", "expiresAt"])
+        )
+        XCTAssertEqual(location.photos, [
+            PublicSharedPhoto(
+                id: 7,
+                url: "https://images.example.test/photo.jpg?exp=1",
+                expiresAt: "2026-12-02T14:00:00Z",
+                isPrimary: true
+            )
+        ])
+        XCTAssertEqual(URLProtocolStub.lastRequest?.httpMethod, "GET")
+        XCTAssertEqual(
+            URLProtocolStub.lastRequest?.url?.absoluteString,
+            "https://test.fotolokashen.com/api/share/abc_token"
+        )
+        XCTAssertNil(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertNil(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Cookie"))
+        XCTAssertEqual(URLProtocolStub.lastRequest?.cachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertEqual(URLProtocolStub.lastRequest?.httpShouldHandleCookies, false)
+        XCTAssertEqual(
+            URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Cache-Control"),
+            "no-store, no-cache"
+        )
+        XCTAssertEqual(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Pragma"), "no-cache")
+    }
+
+    func testPublicShareExpiryIsRequiredAndMustBeAStringIndependentlyOfPhotoExpiry() async {
+        for expiry in ["", #","expiresAt":null"#, #","expiresAt":123"#] {
+            URLProtocolStub.stub(
+                json: """
+                {"share":{"name":"Pier","lat":40,"lng":-73,"photos":[
+                {"id":7,"url":"https://images.example.test/photo.jpg","expiresAt":"photo-expiry","isPrimary":true}
+                ]\(expiry)}}
+                """,
+                statusCode: 200
+            )
+            do {
+                let _ = try await LocationShareService(client: client).resolve(token: "expiry_fixture")
+                XCTFail("Missing, null or non-string share expiry must fail decoding")
+            } catch APIError.decodingFailed {
+                // A photo expiry is not a substitute for the required share.expiresAt.
+            } catch {
+                XCTFail("Expected decoding failure")
+            }
+        }
+    }
+
+    func testPublicShareAllowsAbsentOptionalFieldsWithRequiredStringExpiry() async throws {
+        URLProtocolStub.stub(
+            json: #"{"share":{"name":"Pier","lat":40,"lng":-73,"photos":[],"expiresAt":"2026-12-09T12:00:00Z"}}"#,
+            statusCode: 200
+        )
+        let location = try await LocationShareService(client: client).resolve(token: "expiry_fixture")
+        XCTAssertNil(location.address)
+        XCTAssertNil(location.type)
+        XCTAssertEqual(location.expiresAt, "2026-12-09T12:00:00Z")
+    }
+
+    func testTransientRequestsIgnoreOwnerSessionCookiesHeadersCredentialsAndCache() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [URLProtocolStub.self]
+        config.httpAdditionalHeaders = [
+            "Authorization": "Bearer owner-session-fixture",
+            "Cookie": "owner_session=fixture"
+        ]
+        let cookies = try XCTUnwrap(config.httpCookieStorage)
+        cookies.setCookie(try XCTUnwrap(HTTPCookie(properties: [
+            .domain: "test.fotolokashen.com", .path: "/", .name: "owner_cookie", .value: "fixture"
+        ])))
+        let cache = URLCache(memoryCapacity: 1_048_576, diskCapacity: 0, diskPath: nil)
+        config.urlCache = cache
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        let url = baseURL.appendingPathComponent("api/share/cache_fixture")
+        let cachedResponse = HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: nil,
+            headerFields: ["Cache-Control": "public, max-age=3600"]
+        )!
+        cache.storeCachedResponse(
+            CachedURLResponse(
+                response: cachedResponse,
+                data: Data(#"{"id":0,"name":"stale cached result"}"#.utf8)
+            ),
+            for: URLRequest(url: url)
+        )
+        let ownerSession = URLSession(configuration: config)
+        defer { ownerSession.invalidateAndCancel() }
+        let isolatedClient = APIClient(
+            session: ownerSession, baseURL: baseURL,
+            accessTokenProvider: { throw APIError.unauthorized }
+        )
+
+        for id in [1, 2] {
+            URLProtocolStub.stub(
+                json: #"{"id":\#(id),"name":"fresh"}"#, statusCode: 200,
+                headers: [
+                    "Cache-Control": "public, max-age=3600",
+                    "Set-Cookie": "public_share_cookie=fixture; Path=/; Secure"
+                ],
+                cacheStoragePolicy: .allowedInMemoryOnly
+            )
+            let result: Echo = try await isolatedClient.getTransient("/api/share/cache_fixture")
+            XCTAssertEqual(result.id, id)
+            XCTAssertNil(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertNil(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Cookie"))
+            XCTAssertNil(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Proxy-Authorization"))
+            XCTAssertEqual(URLProtocolStub.lastRequest?.httpShouldHandleCookies, false)
+            XCTAssertEqual(URLProtocolStub.lastRequest?.cachePolicy, .reloadIgnoringLocalCacheData)
+        }
+        XCTAssertEqual(URLProtocolStub.requestCount, 2, "Both resolutions must reach the protocol, not a cache")
+        XCTAssertFalse(cookies.cookies?.contains(where: { $0.name == "public_share_cookie" }) ?? false)
+    }
+
+    func testPublicShare401DoesNotConsultOwnerCredentialsOrInvalidateSession() async {
+        URLProtocolStub.stub(json: #"{"error":"unavailable"}"#, statusCode: 401)
+        let notPosted = XCTNSNotificationExpectation(name: .authSessionInvalidated)
+        notPosted.isInverted = true
+        do {
+            let _ = try await LocationShareService(client: client).resolve(token: "unauthorized_fixture")
+            XCTFail("Expected unauthorized response")
+        } catch APIError.unauthorized {
+            // Anonymous failures must never trigger owner-session refresh/invalidation.
+        } catch {
+            XCTFail("Expected unauthorized error")
+        }
+        await fulfillment(of: [notPosted], timeout: 0.1)
+        XCTAssertEqual(URLProtocolStub.requestCount, 1)
+        XCTAssertNil(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Authorization"))
+    }
+
+    func testTransientErrorsDoNotExposeBearerURLsOrServerEchoes() async {
+        let token = "redaction_fixture"
+        URLProtocolStub.stubError(URLError(.timedOut, userInfo: [
+            NSURLErrorFailingURLErrorKey: baseURL.appendingPathComponent("api/share/\(token)"),
+            NSURLErrorFailingURLStringErrorKey: baseURL.absoluteString + "/api/share/\(token)"
+        ]))
+        do {
+            let _: Echo = try await client.getTransient("/api/share/\(token)")
+            XCTFail("Expected transport failure")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .timedOut)
+            XCTAssertNil(error.userInfo[NSURLErrorFailingURLErrorKey])
+            XCTAssertNil(error.userInfo[NSURLErrorFailingURLStringErrorKey])
+            XCTAssertFalse(String(describing: error).contains(token))
+        } catch {
+            XCTFail("Expected sanitized transport error")
+        }
+
+        URLProtocolStub.stub(json: #"{"error":"redaction_fixture","code":"redaction_fixture"}"#, statusCode: 410)
+        do {
+            let _: Echo = try await client.getTransient("/api/share/\(token)")
+            XCTFail("Expected unavailable response")
+        } catch APIError.unknownError(let status) {
+            XCTAssertEqual(status, 410)
+        } catch {
+            XCTFail("Server-provided bearer echo must not escape")
+        }
+
+        URLProtocolStub.stub(json: #"{"id":"redaction_fixture","name":"fixture"}"#, statusCode: 200)
+        do {
+            let _: Echo = try await client.getTransient("/api/share/\(token)")
+            XCTFail("Expected decoding failure")
+        } catch APIError.decodingFailed(let underlying) {
+            XCTAssertFalse(String(describing: underlying).contains(token))
+        } catch {
+            XCTFail("Expected sanitized decoding failure")
+        }
+    }
+
+    func testTransientBearerRequestsRejectInsecureTransportLocally() async {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [URLProtocolStub.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let insecureClient = APIClient(session: session, baseURL: URL(string: "http://localhost:8080")!)
+        do {
+            let _: Echo = try await insecureClient.getTransient("/api/share/fixture")
+            XCTFail("Bearer URLs require HTTPS even for a debug backend")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .badURL)
+        } catch {
+            XCTFail("Expected local bad URL error")
+        }
+        XCTAssertEqual(URLProtocolStub.requestCount, 0)
+    }
+
+    func testPublicShareNotFoundIsAnUnavailableResolution() async {
+        URLProtocolStub.stub(json: #"{"error":"unavailable"}"#, statusCode: 404)
+
+        do {
+            let _: PublicSharedLocation = try await LocationShareService(client: client).resolve(token: "abc_token")
+            XCTFail("Expected an unavailable response")
+        } catch APIError.notFound {
+            XCTAssertFalse(APIError.notFound.localizedDescription.contains("abc_token"))
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testMalformedShareTokenIsRejectedWithoutSendingItToTheAPI() async {
+        for token in ["", "bad/token", "a%2Fb", "%41", "a?b", "a#b", "..", "é", String(repeating: "a", count: 257)] {
+            do {
+                let _ = try await LocationShareService(client: client).resolve(token: token)
+                XCTFail("Expected malformed token rejection")
+            } catch LocationShareServiceError.invalidToken {
+                XCTAssertNil(URLProtocolStub.lastRequest)
+                XCTAssertEqual(URLProtocolStub.requestCount, 0)
+            } catch {
+                XCTFail("Unexpected error type")
+            }
+        }
+    }
+
+    func testServerShareURLValidatorAcceptsOnlyCanonicalHTTPSShareLinks() throws {
+        XCTAssertEqual(
+            try ShareLinkURLValidator.validate("https://fotolokashen.com/s/abc_123").absoluteString,
+            "https://fotolokashen.com/s/abc_123"
+        )
+
+        let invalid = [
+            "http://fotolokashen.com/s/token",
+            "https://fotolokashen.com.evil.test/s/token",
+            "https://fotolokashen.com/username/locations/12",
+            "https://fotolokashen.com/shared/12",
+            "fotolokashen://share/token",
+            "https://fotolokashen.com/s/",
+            "https://fotolokashen.com/s/a/b",
+            "https://fotolokashen.com/s/a%2Fb",
+            "https://fotolokashen.com/s/token?query=1",
+            "https://fotolokashen.com/s/token#fragment",
+            "https://user@fotolokashen.com/s/token",
+            "https://fotolokashen.com:444/s/token"
+        ]
+        for value in invalid {
+            XCTAssertThrowsError(try ShareLinkURLValidator.validate(value))
+        }
+    }
+}
+
 // MARK: - URLProtocolStub
 
 /// In-memory URLProtocol that returns a canned response for every request.
@@ -257,18 +645,41 @@ final class URLProtocolStub: URLProtocol {
     private struct Response {
         let data: Data
         let statusCode: Int
+        let headers: [String: String]
+        let cacheStoragePolicy: URLCache.StoragePolicy
+        let error: URLError?
     }
 
     private struct State {
         var queued: Response?
         var lastRequest: URLRequest?
         var lastBody: Data?
+        var requestCount = 0
     }
 
     private static let state = Mutex(State())
 
-    static func stub(json: String, statusCode: Int) {
-        state.withLock { $0.queued = Response(data: Data(json.utf8), statusCode: statusCode) }
+    static func stub(
+        json: String,
+        statusCode: Int,
+        headers: [String: String] = [:],
+        cacheStoragePolicy: URLCache.StoragePolicy = .notAllowed
+    ) {
+        state.withLock {
+            $0.queued = Response(
+                data: Data(json.utf8), statusCode: statusCode, headers: headers,
+                cacheStoragePolicy: cacheStoragePolicy, error: nil
+            )
+        }
+    }
+
+    static func stubError(_ error: URLError) {
+        state.withLock {
+            $0.queued = Response(
+                data: Data(), statusCode: 0, headers: [:],
+                cacheStoragePolicy: .notAllowed, error: error
+            )
+        }
     }
 
     static func reset() {
@@ -281,6 +692,10 @@ final class URLProtocolStub: URLProtocol {
 
     static var lastRequestBody: Data? {
         state.withLock { $0.lastBody }
+    }
+
+    static var requestCount: Int {
+        state.withLock { $0.requestCount }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -309,6 +724,7 @@ final class URLProtocolStub: URLProtocol {
         let queued = Self.state.withLock {
             $0.lastRequest = request
             $0.lastBody = bodyData
+            $0.requestCount += 1
             return $0.queued
         }
 
@@ -316,15 +732,19 @@ final class URLProtocolStub: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.unknown))
             return
         }
+        if let error = response.error {
+            client?.urlProtocol(self, didFailWithError: error)
+            return
+        }
 
         let httpResponse = HTTPURLResponse(
             url: url,
             statusCode: response.statusCode,
             httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
+            headerFields: response.headers.merging(["Content-Type": "application/json"]) { first, _ in first }
         )!
 
-        client?.urlProtocol(self, didReceive: httpResponse, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didReceive: httpResponse, cacheStoragePolicy: response.cacheStoragePolicy)
         client?.urlProtocol(self, didLoad: response.data)
         client?.urlProtocolDidFinishLoading(self)
     }

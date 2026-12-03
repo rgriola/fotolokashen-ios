@@ -75,18 +75,21 @@ struct FotolokashenApp: App {
 
 // MARK: - App Root View (iOS 17+ with SwiftData)
 
+@MainActor
 struct AppRootView: View {
     @Environment(AuthService.self) private var authService
     @Environment(\.scenePhase) private var scenePhase
 
     private let deepLinkManager = DeepLinkManager.shared
     @State private var hasAppearedOnce = false
+    @State private var publicShare: PendingPublicShare?
 
     var body: some View {
         #if DEBUG
         let _ = LaunchTimer.mark("AppRootView.body evaluated")
         #endif
-        Group {
+        // Keep the presentation host stable while authentication/restoration changes.
+        ZStack {
             if authService.isRestoringInitialSession {
                 SessionRestorationView()
             } else if authService.isAuthenticated {
@@ -95,6 +98,38 @@ struct AppRootView: View {
                 NavigationStack {
                     LoginView()
                         .environment(deepLinkManager)
+                }
+            }
+        }
+        .onChange(of: deepLinkManager.pendingShareToken, initial: true) { _, _ in
+            presentPendingPublicShare()
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { publicShare != nil },
+                set: { if !$0 { publicShare = nil } }
+            )
+        ) {
+            NavigationStack {
+                if let share = publicShare {
+                    PublicShareLocationView(token: share.token)
+                        // A new delivery replaces in-memory content and cancels the
+                        // previous view's tasks without replacing the open sheet.
+                        .id(share.id)
+                        .navigationTitle("Shared location")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button {
+                                    guard publicShare?.id == share.id else { return }
+                                    publicShare = nil
+                                } label: {
+                                    Text("Close")
+                                        .frame(minWidth: 44, minHeight: 44)
+                                }
+                                .keyboardShortcut(.cancelAction)
+                            }
+                        }
                 }
             }
         }
@@ -140,9 +175,18 @@ struct AppRootView: View {
 
     private func handleDeepLink(_ url: URL) -> Bool {
         guard deepLinkManager.handleURL(url) else { return false }
+        // Consume synchronously as well as observing cold-start delivery. SwiftUI
+        // may otherwise coalesce rapid deliveries (including the same token).
+        presentPendingPublicShare()
         // Consume login-only events at delivery, before a later logout can replay them.
         if hasSignedInSession { clearPendingLoginLinks() }
         return true
+    }
+
+    private func presentPendingPublicShare() {
+        guard let token = deepLinkManager.pendingShareToken else { return }
+        deepLinkManager.clearPendingShare()
+        publicShare = PendingPublicShare(token: token)
     }
 
     private func clearPendingLoginLinks() {
@@ -150,6 +194,11 @@ struct AppRootView: View {
         deepLinkManager.autoLoginToken = nil
         deepLinkManager.passwordResetComplete = false
     }
+}
+
+private struct PendingPublicShare: Identifiable {
+    let id = UUID()
+    let token: String
 }
 
 // MARK: - Authenticated Root View (heavy services init deferred here)

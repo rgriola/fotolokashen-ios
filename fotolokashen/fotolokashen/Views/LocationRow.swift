@@ -8,6 +8,10 @@ struct LocationRow: View {
     /// True for friend/public feed cards; also shows "Saved by @username" when known.
     /// Missing or unconfirmed visibility on these cards remains unknown.
     var showAttribution: Bool = false
+    /// Explicit owner capability; attribution visibility is not an ownership signal.
+    var canManageShareLinks: Bool = false
+    @State private var showingShareManagement = false
+    @AccessibilityFocusState private var isShareTriggerFocused: Bool
 
     /// "Saved by @username" attribution text, only shown when `showAttribution` is true and a creator is known.
     private var attributionText: String? {
@@ -64,27 +68,25 @@ struct LocationRow: View {
 
                     Spacer()
 
-                    // Share button (top-right)
-                    if let username = location.creator?.username,
-                       let url = URL(string: "https://fotolokashen.com/\(username)/locations/\(location.id)") {
-                        LocationShareButton(
-                            url: url,
-                            name: location.name,
-                            address: location.address,
-                            visibility: location.confirmedVisibility,
-                            isOwner: !showAttribution
-                        ) {
+                    if canManageShareLinks {
+                        Button {
+                            showingShareManagement = true
+                        } label: {
                             Image(systemName: AppIcons.share)
+                                .accessibilityHidden(true)
                                 .font(.subheadline)
                                 .fontWeight(.bold)
-                                .foregroundStyle(Color.white)
+                                .foregroundStyle(Color.primary)
                                 .padding(8)
-                                .background(.black.opacity(0.4))
+                                .background(Color(.systemBackground))
                                 .clipShape(Circle())
                                 .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Manage share links for \(location.name)")
+                        .accessibilityHint("Create, share, or revoke links for this location.")
+                        .accessibilityFocused($isShareTriggerFocused)
                     }
                 }
                 .padding(8)
@@ -136,6 +138,12 @@ struct LocationRow: View {
         )
         .shadow(color: .black.opacity(0.06), radius: 4, x: 0, y: 2)
         .contentShape(Rectangle()) // Make entire card tappable for NavigationLink
+        .sheet(
+            isPresented: $showingShareManagement,
+            onDismiss: { isShareTriggerFocused = true }
+        ) {
+            LocationShareManagementView(location: location)
+        }
     }
 
     // MARK: - Photo Carousel

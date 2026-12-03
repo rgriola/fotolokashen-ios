@@ -239,7 +239,7 @@ struct LocationListView: View {
                                 NavigationLink {
                                     LocationDetailView(location: location)
                                 } label: {
-                                    LocationRow(location: location)
+                                    LocationRow(location: location, canManageShareLinks: true)
                                 }
                                 .listRowSeparator(.hidden)
                                 .listRowInsets(EdgeInsets(top: 4, leading: 32, bottom: 4, trailing: 16))
@@ -280,7 +280,11 @@ struct LocationListView: View {
                     NavigationLink {
                         destinationView(for: item)
                     } label: {
-                        LocationRow(location: item.location, showAttribution: item.source != .own)
+                        LocationRow(
+                            location: item.location,
+                            showAttribution: item.source != .own,
+                            canManageShareLinks: item.source == .own
+                        )
                     }
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))

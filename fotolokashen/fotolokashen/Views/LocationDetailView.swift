@@ -52,6 +52,8 @@ struct LocationDetailView: View {
     /// Edit/profile sheet presentation flags (UI-only).
     @State private var showingEditView = false
     @State private var showCreatorProfile = false
+    @State private var showingShareManagement = false
+    @AccessibilityFocusState private var isShareTriggerFocused: Bool
 
     // =========================================================================
     // MARK: - Initializers
@@ -221,19 +223,16 @@ struct LocationDetailView: View {
             if !isReadOnly {
                 ToolbarItem(placement: .primaryAction) {
                     HStack(spacing: 12) {
-                        // Share button (uses creator's username from location)
-                        if let username = currentLocation.creator?.username,
-                           let url = URL(string: "https://fotolokashen.com/\(username)/locations/\(currentLocation.id)") {
-                            LocationShareButton(
-                                url: url,
-                                name: currentLocation.name,
-                                address: currentLocation.address,
-                                visibility: displayedVisibility,
-                                isOwner: true
-                            ) {
-                                Image(systemName: AppIcons.share)
-                            }
+                        Button {
+                            showingShareManagement = true
+                        } label: {
+                            Image(systemName: AppIcons.share)
+                                .accessibilityHidden(true)
+                                .frame(minWidth: 44, minHeight: 44)
                         }
+                        .accessibilityLabel("Manage share links")
+                        .accessibilityHint("Create, share, or revoke links for this location.")
+                        .accessibilityFocused($isShareTriggerFocused)
 
                         // Edit button
                         Button {
@@ -249,22 +248,6 @@ struct LocationDetailView: View {
                                 ? Text("Wait for location details to finish loading.")
                                 : Text("Change location details and visibility.")
                         )
-                    }
-                }
-            }
-
-            // READ-ONLY MODE: Share button only (uses owner's username)
-            if isReadOnly, let username = ownerUsername, let locId = socialLocationId,
-               let url = URL(string: "https://fotolokashen.com/\(username)/locations/\(locId)") {
-                ToolbarItem(placement: .primaryAction) {
-                    LocationShareButton(
-                        url: url,
-                        name: currentLocation.name,
-                        address: currentLocation.address,
-                        visibility: displayedVisibility,
-                        isOwner: false
-                    ) {
-                        Image(systemName: AppIcons.share)
                     }
                 }
             }
@@ -296,6 +279,17 @@ struct LocationDetailView: View {
                             }
                         }
                 }
+            }
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { !isReadOnly && showingShareManagement },
+                set: { showingShareManagement = !isReadOnly && $0 }
+            ),
+            onDismiss: { isShareTriggerFocused = true }
+        ) {
+            if !isReadOnly {
+                LocationShareManagementView(location: currentLocation)
             }
         }
         // ---------------------------------------------------------------------

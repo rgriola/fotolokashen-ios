@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// Manages deep link navigation state for the app.
-/// Handles both custom URL scheme (`fotolokashen://`) and Universal Links (`https://fotolokashen.com/shared/`).
+/// Handles the app's custom URL scheme and transient bearer-share links.
 @Observable
 @MainActor
 final class DeepLinkManager {
@@ -11,6 +11,9 @@ final class DeepLinkManager {
 
     /// When set, the app should present a location detail view for this location ID.
     var pendingLocationId: Int?
+
+    /// Ephemeral bearer token for the dedicated public-share flow.
+    var pendingShareToken: String?
 
     /// Whether a deep link location is currently being loaded.
     var isLoadingDeepLink = false
@@ -83,26 +86,49 @@ final class DeepLinkManager {
             }
         }
 
-        // Universal Links are accepted only from the explicitly approved HTTPS host.
-        // Do not use substring matching: it also accepts attacker-controlled suffixes.
-        if url.scheme?.lowercased() == "https",
-           let host = url.host?.lowercased(),
-           Self.universalLinkHosts.contains(host) {
-            // Universal Link: https://fotolokashen.com/shared/123
-            let pathComponents = url.pathComponents
-            if pathComponents.count >= 3, pathComponents[1] == "shared", let id = Int(pathComponents[2]) {
-                navigateToLocation(id: id)
-                return true
-            }
+        return handleShareLink(url)
+    }
 
-            // Universal Link: https://fotolokashen.com/{username}/locations/123
-            if pathComponents.count >= 4, pathComponents[2] == "locations", let id = Int(pathComponents[3]) {
-                navigateToLocation(id: id)
-                return true
-            }
+    private func handleShareLink(_ url: URL) -> Bool {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased(),
+              let host = components.host?.lowercased(),
+              components.user == nil,
+              components.password == nil,
+              components.query == nil,
+              components.fragment == nil else {
+            return false
         }
 
-        return false
+        let prefix: String
+        if scheme == "https", Self.universalLinkHosts.contains(host),
+           components.port == nil || components.port == 443 {
+            prefix = "/s/"
+        } else if scheme == "fotolokashen", host == "share", components.port == nil {
+            prefix = "/"
+        } else {
+            return false
+        }
+        guard let token = shareToken(inPercentEncodedPath: components.percentEncodedPath, prefix: prefix) else {
+            return false
+        }
+
+        // Never resolve bearer shares via LocationStore or the authenticated location flow.
+        deepLinkError = nil
+        pendingLocationId = nil
+        pendingShareToken = token
+        return true
+    }
+
+    private func shareToken(inPercentEncodedPath path: String, prefix: String) -> String? {
+        // Keep bounded malformed tokens verbatim for the unavailable-share UI.
+        // LocationShareService validates them locally before making any request.
+        let emptyPath = String(prefix.dropLast())
+        guard path == emptyPath || path.hasPrefix(prefix) else { return nil }
+        guard path != emptyPath else { return "" }
+        let token = String(path.dropFirst(prefix.count))
+        guard token.utf8.count <= 512, !token.contains("/") else { return nil }
+        return token
     }
 
     // MARK: - Navigation
@@ -124,6 +150,10 @@ final class DeepLinkManager {
         pendingLocationId = nil
         isLoadingDeepLink = false
         deepLinkError = nil
+    }
+
+    func clearPendingShare() {
+        pendingShareToken = nil
     }
 
     /// Resolve a location ID to a Location object.
