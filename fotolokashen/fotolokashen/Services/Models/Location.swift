@@ -245,8 +245,7 @@ nonisolated struct Location: Codable, Identifiable {
     /// Thumbnail URL (computed from first photo, optimized for list display)
     var thumbnailUrl: String? {
         guard let firstPhoto = photos?.first else { return nil }
-        return ImageKitURL.url(for: firstPhoto.imagekitFilePath, variant: .thumbnail)?.absoluteString
-            ?? "\(ImageKitURL.baseURL)\(firstPhoto.imagekitFilePath)"
+        return firstPhoto.thumbnailURL?.absoluteString
     }
 
     /// Coordinate for use with MapKit/Google Maps
@@ -283,32 +282,50 @@ nonisolated struct LocationPhoto: Codable, Equatable, Hashable {
     let id: Int
     let imagekitFilePath: String
     let isPrimary: Bool?
-    /// Pre-computed ImageKit size variants (Phase 0/1a). Optional for backward
-    /// compatibility with older API responses.
+    let url: String?
+    let thumbnailUrl: String?
     let sizes: PhotoSizes?
 
-    // Custom Codable to keep `sizes` optional without breaking existing decode.
-    enum CodingKeys: String, CodingKey {
-        case id, imagekitFilePath, isPrimary, sizes
+    init(
+        id: Int,
+        imagekitFilePath: String,
+        isPrimary: Bool?,
+        url: String? = nil,
+        thumbnailUrl: String? = nil,
+        sizes: PhotoSizes? = nil
+    ) {
+        self.id = id
+        self.imagekitFilePath = imagekitFilePath
+        self.isPrimary = isPrimary
+        self.sizes = sizes
+        self.url = url
+        self.thumbnailUrl = thumbnailUrl
     }
 
-    // Convenience URL accessors — prefer server-provided `sizes`, fall back to
-    // client-side `ImageKitURL` building.
+    enum CodingKeys: String, CodingKey {
+        case id, imagekitFilePath, isPrimary, url, thumbnailUrl, sizes
+    }
+
     var thumbnailURL: URL? {
-        if let s = sizes?.thumbnail, let u = URL(string: s) { return u }
-        return ImageKitURL.url(for: imagekitFilePath, variant: .thumbnail)
+        SignedLocationPhotoURL.validatedURL(from: sizes?.thumbnail)
+            ?? SignedLocationPhotoURL.validatedURL(from: thumbnailUrl)
+            ?? SignedLocationPhotoURL.validatedURL(from: url)
     }
+
     var cardURL: URL? {
-        if let s = sizes?.card, let u = URL(string: s) { return u }
-        return ImageKitURL.url(for: imagekitFilePath, variant: .card)
+        SignedLocationPhotoURL.validatedURL(from: sizes?.card)
+            ?? thumbnailURL
+            ?? SignedLocationPhotoURL.validatedURL(from: url)
     }
+
     var galleryURL: URL? {
-        if let s = sizes?.gallery, let u = URL(string: s) { return u }
-        return ImageKitURL.url(for: imagekitFilePath, variant: .gallery)
+        SignedLocationPhotoURL.validatedURL(from: sizes?.gallery)
+            ?? SignedLocationPhotoURL.validatedURL(from: url)
     }
+
     var fullURL: URL? {
-        if let s = sizes?.full, let u = URL(string: s) { return u }
-        return ImageKitURL.url(for: imagekitFilePath, variant: .full)
+        SignedLocationPhotoURL.validatedURL(from: sizes?.full)
+            ?? SignedLocationPhotoURL.validatedURL(from: url)
     }
 }
 

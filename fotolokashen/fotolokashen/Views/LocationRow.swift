@@ -155,6 +155,7 @@ struct LocationRow: View {
             TabView {
                 ForEach(Array(photoURLs.enumerated()), id: \.offset) { _, url in
                     KFImage(url)
+                        .cacheMemoryOnly()
                         .resizable()
                         .placeholder {
                             Rectangle()
@@ -176,6 +177,7 @@ struct LocationRow: View {
         } else if let firstURL = photoURLs.first {
             // Single photo
             KFImage(firstURL)
+                .cacheMemoryOnly()
                 .resizable()
                 .placeholder {
                     Rectangle()

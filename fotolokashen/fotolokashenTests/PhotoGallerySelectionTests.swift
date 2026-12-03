@@ -543,6 +543,7 @@ private final class PhotoGalleryTestState {
             imagekitFilePath: "/test/\(id)",
             url: "http://127.0.0.1:1/\(id)",
             thumbnailUrl: "http://127.0.0.1:1/\(id)",
+            sizes: nil,
             caption: nil,
             width: nil,
             height: nil,

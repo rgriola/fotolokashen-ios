@@ -19,6 +19,23 @@ final class CachedPhoto {
     var mimeType: String?
     var locationId: Int
     var lastSyncedAt: Date
+
+    /// The earlier expiration of the original and thumbnail signed URLs.
+    /// Returns nil unless both URLs pass shared signed-URL validation, so
+    /// unsigned or malformed legacy URLs are never considered valid.
+    var expirationDate: Date? {
+        guard let urlExpiration = SignedLocationPhotoURL.expirationDate(for: url),
+              let thumbnailExpiration = SignedLocationPhotoURL.expirationDate(for: thumbnailUrl) else {
+            return nil
+        }
+        return min(urlExpiration, thumbnailExpiration)
+    }
+
+    /// Unsigned legacy URLs and signed URLs past their one-hour lifetime are expired.
+    var isExpired: Bool {
+        guard let expirationDate else { return true }
+        return expirationDate <= .now
+    }
     
     init(
         id: Int,
@@ -106,4 +123,5 @@ final class CachedPhoto {
             locationId: locationId
         )
     }
+
 }

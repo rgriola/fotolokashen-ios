@@ -2,6 +2,30 @@ import Foundation
 import Observation
 import SwiftUI
 
+@MainActor
+protocol LocationDetailPhotoDataSource {
+    func fetchOwnerPhotos(locationID: Int) async throws -> [DetailPhoto]
+    func fetchPublicLocations(username: String) async throws -> [SocialLocation]
+}
+
+@MainActor
+private struct APIClientLocationDetailPhotoDataSource: LocationDetailPhotoDataSource {
+    func fetchOwnerPhotos(locationID: Int) async throws -> [DetailPhoto] {
+        let response: PhotosResponse = try await APIClient.shared.get(
+            "/api/locations/\(locationID)/photos"
+        )
+        return response.photos
+    }
+
+    func fetchPublicLocations(username: String) async throws -> [SocialLocation] {
+        let response: UserLocationsResponse = try await APIClient.shared.get(
+            "/api/v1/users/\(username)/locations",
+            authenticated: true
+        )
+        return response.locations
+    }
+}
+
 /// Phase 2a-1 — ViewModel for the unified `LocationDetailView`.
 ///
 /// Owns all data state and async lifecycle for the detail screen so the view
@@ -87,7 +111,14 @@ final class LocationDetailViewModel {
             return storedPhotos
         }
         set {
-            if storedPhotos.map(\.id) != newValue.map(\.id) {
+            let idsChanged = storedPhotos.map(\.id) != newValue.map(\.id)
+            let urlsChanged = storedPhotos.count != newValue.count
+                || zip(storedPhotos, newValue).contains { pair in
+                    pair.0.url != pair.1.url
+                        || pair.0.thumbnailUrl != pair.1.thumbnailUrl
+                        || pair.0.sizes != pair.1.sizes
+                }
+            if idsChanged || urlsChanged {
                 photoRevision += 1
             }
             withMutation(keyPath: \.photos) {
@@ -148,6 +179,10 @@ final class LocationDetailViewModel {
     // MainActor-only generations reject stale responses and superseded edit reloads.
     @ObservationIgnored private var detailRequestGeneration: UInt64 = 0
     @ObservationIgnored private var appliedEditGeneration: UInt64 = 0
+    @ObservationIgnored private var photoLoadGeneration: UInt64 = 0
+
+    private static let photoRefreshRetryDelay: TimeInterval = 30
+    private static let photoRefreshSafetyMargin: TimeInterval = 60
 
     nonisolated struct UserSaveDetailsRequest: Sendable {
         fileprivate let generation: UInt64
@@ -163,13 +198,19 @@ final class LocationDetailViewModel {
 
     let mode: Mode
     private let repository: LocationRepository
+    private let photoDataSource: any LocationDetailPhotoDataSource
     private var hasCurrentSession: Bool {
         mode.isReadOnly || repository.isCurrentVisibilitySnapshot(storedVisibilitySnapshot)
     }
 
     // MARK: - Init
 
-    init(location: Location, mode: Mode, repository: LocationRepository? = nil) {
+    init(
+        location: Location,
+        mode: Mode,
+        repository: LocationRepository? = nil,
+        photoDataSource: (any LocationDetailPhotoDataSource)? = nil
+    ) {
         let repository = repository ?? LocationRepository.shared
         var initial = location
         if !mode.isReadOnly {
@@ -180,33 +221,33 @@ final class LocationDetailViewModel {
         self.storedVisibilitySnapshot = repository.visibilitySnapshot()
         self.mode = mode
         self.repository = repository
+        self.photoDataSource = photoDataSource ?? APIClientLocationDetailPhotoDataSource()
     }
 
     // MARK: - Photo Loading
 
     /// Loads photos for this location.
     /// - Owner mode: fetches `/api/locations/{id}/photos`, with `currentLocation.photos` as fallback on failure.
-    /// - Read-only mode: uses inline photos from `SocialLocation`; if empty,
-    ///   falls back to fetching the owner's public locations and matching by id.
+    /// - Read-only mode: uses inline photos from `SocialLocation`; if absent
+    ///   or expired, refreshes through the owner's public locations route.
     func loadPhotos() async {
         await loadPhotos(forEditGeneration: nil)
     }
 
-    private func loadPhotos(forEditGeneration expected: UInt64?) async {
+    private func loadPhotos(
+        forEditGeneration expected: UInt64?,
+        useInlinePhotos: Bool = true
+    ) async {
         if let expected, appliedEditGeneration != expected { return }
-        if case .readOnly(let socialId, let username, _, let inline) = mode {
-            if !inline.isEmpty {
-                photos = DetailPhoto.fromLocationPhotos(inline)
-                isLoadingPhotos = false
-                return
-            }
-            guard !username.isEmpty else {
-                isLoadingPhotos = false
-                return
-            }
-            await fetchPhotosFromPublicProfile(
-                username: username,
-                socialLocationId: socialId
+        photoLoadGeneration &+= 1
+        let generation = photoLoadGeneration
+        guard !Task.isCancelled else { return }
+
+        if case .readOnly = mode {
+            await loadReadOnlyPhotos(
+                useInlinePhotos: useInlinePhotos,
+                generation: generation,
+                editGeneration: expected
             )
             return
         }
@@ -220,15 +261,17 @@ final class LocationDetailViewModel {
         let editGeneration = appliedEditGeneration
         let locationId = currentLocation.id
         do {
-            let response: PhotosResponse = try await APIClient.shared.get(
-                "/api/locations/\(locationId)/photos"
-            )
-            guard appliedEditGeneration == editGeneration,
+            let fetchedPhotos = try await photoDataSource.fetchOwnerPhotos(locationID: locationId)
+            guard !Task.isCancelled,
+                  photoLoadGeneration == generation,
+                  appliedEditGeneration == editGeneration,
                   repository.isCurrentVisibilitySnapshot(session) else { return }
-            photos = response.photos
+            photos = fetchedPhotos
             isLoadingPhotos = false
         } catch {
-            guard appliedEditGeneration == editGeneration,
+            guard !Task.isCancelled,
+                  photoLoadGeneration == generation,
+                  appliedEditGeneration == editGeneration,
                   repository.isCurrentVisibilitySnapshot(session) else { return }
             #if DEBUG
             if ConfigLoader.shared.enableDebugLogging {
@@ -240,21 +283,47 @@ final class LocationDetailViewModel {
         }
     }
 
-    /// Fetches photos from a user's public locations when inline photos are
-    /// empty. Used when tapping a friend's marker on the map (which doesn't
-    /// hydrate photos in the social-location payload).
+    private func loadReadOnlyPhotos(
+        useInlinePhotos: Bool,
+        generation: UInt64,
+        editGeneration: UInt64?
+    ) async {
+        guard case .readOnly(let socialId, let username, _, let inline) = mode else { return }
+        if useInlinePhotos, !inline.isEmpty {
+            guard isCurrentPhotoLoad(generation, editGeneration: editGeneration) else { return }
+            let inlineDetails = DetailPhoto.fromLocationPhotos(inline)
+            photos = inlineDetails
+            isLoadingPhotos = false
+            guard hasPhotosNeedingRefresh(in: inlineDetails)
+                || hasPhotosWithoutUsableURLs(in: inlineDetails) else { return }
+        }
+        guard !username.isEmpty else {
+            isLoadingPhotos = false
+            return
+        }
+        await fetchPhotosFromPublicProfile(
+            username: username,
+            socialLocationId: socialId,
+            generation: generation,
+            editGeneration: editGeneration
+        )
+    }
+
+    /// Fetches a user's public locations to hydrate absent photos or renew
+    /// expired inline signed URLs.
     private func fetchPhotosFromPublicProfile(
         username: String,
-        socialLocationId: Int?
+        socialLocationId: Int?,
+        generation: UInt64,
+        editGeneration: UInt64?
     ) async {
+        guard isCurrentPhotoLoad(generation, editGeneration: editGeneration) else { return }
         do {
-            let response: UserLocationsResponse = try await APIClient.shared.get(
-                "/api/v1/users/\(username)/locations",
-                authenticated: true
-            )
+            let locations = try await photoDataSource.fetchPublicLocations(username: username)
 
+            guard isCurrentPhotoLoad(generation, editGeneration: editGeneration) else { return }
             let targetId = socialLocationId ?? currentLocation.id
-            if let match = response.locations.first(where: { $0.location.id == targetId }) {
+            if let match = locations.first(where: { $0.location.id == targetId }) {
                 photos = DetailPhoto.fromLocationPhotos(match.location.photos ?? [])
             } else {
                 #if DEBUG
@@ -264,6 +333,7 @@ final class LocationDetailViewModel {
                 #endif
             }
         } catch {
+            guard isCurrentPhotoLoad(generation, editGeneration: editGeneration) else { return }
             #if DEBUG
             if ConfigLoader.shared.enableDebugLogging {
                 dlog("LocationDetailViewModel", "Failed to fetch public photos")
@@ -271,6 +341,107 @@ final class LocationDetailViewModel {
             #endif
         }
         isLoadingPhotos = false
+    }
+
+    /// Refreshes expired or soon-to-expire signed URLs. Read-only locations
+    /// use their authenticated public-profile route; owners use the owner endpoint.
+    func refreshExpiredPhotos() async {
+        guard !Task.isCancelled,
+              hasPhotosNeedingRefresh(in: photos) || hasPhotosWithoutUsableURLs(in: photos) else { return }
+        await loadPhotos(forEditGeneration: nil, useInlinePhotos: false)
+    }
+
+    /// Keeps signed photo URLs fresh for the lifetime of a view task.
+    /// Failed, stale, or still-expired refreshes are retried no more often
+    /// than the bounded retry interval.
+    func maintainPhotoURLsUntilCancelled() async {
+        while !Task.isCancelled {
+            if hasPhotosNeedingRefresh(in: photos) || hasPhotosWithoutUsableURLs(in: photos) {
+                await refreshExpiredPhotos()
+                guard !Task.isCancelled else { return }
+                if hasPhotosNeedingRefresh(in: photos) || hasPhotosWithoutUsableURLs(in: photos) {
+                    do {
+                        try await sleepForPhotoMaintenance(Self.photoRefreshRetryDelay)
+                    } catch {
+                        return
+                    }
+                    continue
+                }
+            }
+
+            guard let expiry = nextPhotoURLExpiry(in: photos) else {
+                do {
+                    try await sleepForPhotoMaintenance(Self.photoRefreshRetryDelay)
+                } catch {
+                    return
+                }
+                continue
+            }
+
+            let delay = max(0, expiry.timeIntervalSinceNow - Self.photoRefreshSafetyMargin)
+            do {
+                try await sleepForPhotoMaintenance(delay)
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func isCurrentPhotoLoad(
+        _ generation: UInt64,
+        editGeneration: UInt64?
+    ) -> Bool {
+        !Task.isCancelled
+            && photoLoadGeneration == generation
+            && (editGeneration == nil || appliedEditGeneration == editGeneration)
+    }
+
+    private func hasPhotosNeedingRefresh(in photos: [DetailPhoto], now: Date = .now) -> Bool {
+        photos.contains { photo in
+            photoURLExpiryDates(for: photo).contains {
+                $0.timeIntervalSince(now) <= Self.photoRefreshSafetyMargin
+            }
+        }
+    }
+
+    private func hasPhotosWithoutUsableURLs(in photos: [DetailPhoto]) -> Bool {
+        photos.contains { photo in
+            [
+                photo.url,
+                photo.thumbnailUrl,
+                photo.sizes?.thumbnail,
+                photo.sizes?.card,
+                photo.sizes?.gallery,
+                photo.sizes?.full
+            ]
+            .allSatisfy { SignedLocationPhotoURL.validatedURL(from: $0) == nil }
+        }
+    }
+
+    private func nextPhotoURLExpiry(in photos: [DetailPhoto]) -> Date? {
+        photos
+            .flatMap(photoURLExpiryDates(for:))
+            .min()
+    }
+
+    /// Expiry is derived from the signed strings backing the model's validated
+    /// URL accessors; URLs are never synthesized from a file path.
+    private func photoURLExpiryDates(for photo: DetailPhoto) -> [Date] {
+        [
+            photo.url,
+            photo.thumbnailUrl,
+            photo.sizes?.thumbnail,
+            photo.sizes?.card,
+            photo.sizes?.gallery,
+            photo.sizes?.full
+        ]
+        .compactMap { SignedLocationPhotoURL.expirationDate(for: $0) }
+    }
+
+    private func sleepForPhotoMaintenance(_ seconds: TimeInterval) async throws {
+        let boundedSeconds = min(max(seconds, 0), 86_400)
+        let nanoseconds = UInt64(boundedSeconds * 1_000_000_000)
+        try await Task.sleep(nanoseconds: nanoseconds)
     }
 
     // MARK: - User Save Details
@@ -358,6 +529,7 @@ final class LocationDetailViewModel {
     func recordEdited(_ updated: Location) -> UInt64 {
         detailRequestGeneration &+= 1
         appliedEditGeneration &+= 1
+        photoLoadGeneration &+= 1
         let previous = storedLocation
         guard hasCurrentSession, updated.id == previous.id,
               updated.userSaveId == nil || previous.userSaveId == nil
@@ -384,6 +556,7 @@ final class LocationDetailViewModel {
     func markVisibilityUnconfirmed(updated: Location?) {
         detailRequestGeneration &+= 1
         appliedEditGeneration &+= 1
+        photoLoadGeneration &+= 1
         guard hasCurrentSession else {
             isLoadingDetails = false
             isLoadingPhotos = false

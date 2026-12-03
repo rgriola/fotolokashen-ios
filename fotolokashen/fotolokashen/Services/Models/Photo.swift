@@ -1,9 +1,6 @@
 import Foundation
 
-/// Pre-computed ImageKit size variants returned by the backend (`/api/photos/upload`,
-/// list/detail responses). All fields are optional — older API responses may omit the
-/// entire `sizes` object, in which case callers should fall back to building URLs
-/// client-side via `ImageKitURL`.
+/// Pre-computed signed photo size variants returned by the backend.
 nonisolated struct PhotoSizes: Codable, Equatable, Hashable {
     let thumbnail: String?
     let card: String?
@@ -48,12 +45,12 @@ nonisolated struct Photo: Codable, Identifiable {
 
     /// Photo URL
     var photoURL: URL? {
-        URL(string: url)
+        SignedLocationPhotoURL.validatedURL(from: url)
     }
     
     /// Thumbnail URL
     var thumbnail: URL? {
-        URL(string: thumbnailUrl)
+        thumbnailURL
     }
     
     /// Has GPS data
@@ -86,34 +83,32 @@ nonisolated struct Photo: Codable, Identifiable {
         return CGFloat(w) / CGFloat(h)
     }
 
-    // MARK: - Optimized Variant URLs (Phase 1a)
-    //
-    // Prefer server-provided `sizes` (saves URL-building roundtrip and stays in sync
-    // with the backend's `PHOTO_TRANSFORMS` registry). Fall back to client-side
-    // `ImageKitURL` building for older API responses.
+    // MARK: - Server-provided Signed Variant URLs
 
     /// Thumbnail URL (200×200) — list rows, small cells, photo-grid cells.
     var thumbnailURL: URL? {
-        if let s = sizes?.thumbnail, let u = URL(string: s) { return u }
-        return ImageKitURL.url(for: imagekitFilePath, variant: .thumbnail)
+        SignedLocationPhotoURL.validatedURL(from: sizes?.thumbnail)
+            ?? SignedLocationPhotoURL.validatedURL(from: thumbnailUrl)
+            ?? photoURL
     }
 
     /// Card URL (400×300) — location row carousels, card previews.
     var cardURL: URL? {
-        if let s = sizes?.card, let u = URL(string: s) { return u }
-        return ImageKitURL.url(for: imagekitFilePath, variant: .card)
+        SignedLocationPhotoURL.validatedURL(from: sizes?.card)
+            ?? thumbnailURL
+            ?? photoURL
     }
 
     /// Gallery URL (800×600) — detail view hero, photo grid in detail.
     var galleryURL: URL? {
-        if let s = sizes?.gallery, let u = URL(string: s) { return u }
-        return ImageKitURL.url(for: imagekitFilePath, variant: .gallery)
+        SignedLocationPhotoURL.validatedURL(from: sizes?.gallery)
+            ?? photoURL
     }
 
     /// Full-resolution URL (1600px wide) — lightbox, full-screen view.
     var fullURL: URL? {
-        if let s = sizes?.full, let u = URL(string: s) { return u }
-        return ImageKitURL.url(for: imagekitFilePath, variant: .full)
+        SignedLocationPhotoURL.validatedURL(from: sizes?.full)
+            ?? photoURL
     }
 }
 

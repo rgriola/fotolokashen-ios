@@ -372,7 +372,8 @@ struct EditLocationView: View {
     @ViewBuilder
     private func photoRow(_ photo: DetailPhoto) -> some View {
         HStack(spacing: 12) {
-            KFImage(URL(string: photo.thumbnailUrl))
+            KFImage(source: photo.thumbnailURL.map { .network($0) })
+                .cacheMemoryOnly()
                 .resizable()
                 .placeholder {
                     RoundedRectangle(cornerRadius: 8)
