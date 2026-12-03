@@ -70,10 +70,49 @@ nonisolated struct PublicSharedLocation: Decodable, Equatable, Sendable {
     let type: String?
     let photos: [PublicSharedPhoto]
     let expiresAt: String
+    let details: String?
+    let caption: String?
+    let productionNotes: String?
+    let access: String?
+    let entryPoint: String?
+    let parking: String?
+    let bestTimeOfDay: String?
+    let indoorOutdoor: String?
+    let operatingHours: String?
+    let permitRequired: Bool?
+    let permitCost: Double?
+    let restrictions: String?
+    let productionDate: String?
 
     // Deliberately separate from Location: public bearer access never decodes owner details.
     private enum CodingKeys: String, CodingKey {
         case name, address, lat, lng, type, photos, expiresAt
+        case details, caption, productionNotes, access, entryPoint, parking
+        case bestTimeOfDay, indoorOutdoor, operatingHours, permitRequired, permitCost, restrictions, productionDate
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decode(String.self, forKey: .name)
+        address = try container.decodeIfPresent(String.self, forKey: .address)
+        lat = try container.decode(Double.self, forKey: .lat)
+        lng = try container.decode(Double.self, forKey: .lng)
+        type = try container.decodeIfPresent(String.self, forKey: .type)
+        photos = try container.decode([PublicSharedPhoto].self, forKey: .photos)
+        expiresAt = try container.decode(String.self, forKey: .expiresAt)
+        details = try container.decodeIfPresent(String.self, forKey: .details)
+        caption = try container.decodeIfPresent(String.self, forKey: .caption)
+        productionNotes = try container.decodeIfPresent(String.self, forKey: .productionNotes)
+        access = try container.decodeIfPresent(String.self, forKey: .access)
+        entryPoint = try container.decodeIfPresent(String.self, forKey: .entryPoint)
+        parking = try container.decodeIfPresent(String.self, forKey: .parking)
+        bestTimeOfDay = try container.decodeIfPresent(String.self, forKey: .bestTimeOfDay)
+        indoorOutdoor = try container.decodeIfPresent(String.self, forKey: .indoorOutdoor)
+        operatingHours = try container.decodeIfPresent(String.self, forKey: .operatingHours)
+        permitRequired = try container.decodeIfPresent(Bool.self, forKey: .permitRequired)
+        permitCost = try? container.decode(Double.self, forKey: .permitCost)
+        restrictions = try container.decodeIfPresent(String.self, forKey: .restrictions)
+        productionDate = try container.decodeIfPresent(String.self, forKey: .productionDate)
     }
 }
 

@@ -450,7 +450,7 @@ extension APIClientTests {
 
     func testPublicShareResolutionUsesExactSafePayloadWithoutAuthentication() async throws {
         URLProtocolStub.stub(
-            json: #"{"share":{"name":"Pier","address":"101 Shore Road","lat":40.123,"lng":-73.4,"type":"Beach","expiresAt":"2026-12-09T12:00:00Z","photos":[{"id":7,"url":"https://images.example.test/photo.jpg?exp=1","expiresAt":"2026-12-02T14:00:00Z","isPrimary":true}],"contactInfo":"private fixture","permitInfo":"private fixture","notes":"private fixture","location":{"id":42,"notes":"private fixture"}}}"#,
+            json: #"{"share":{"name":"Pier","address":"101 Shore Road","lat":40.123,"lng":-73.4,"type":"Beach","expiresAt":"2026-12-09T12:00:00Z","photos":[{"id":7,"url":"https://images.example.test/photo.jpg?exp=1","expiresAt":"2026-12-02T14:00:00Z","isPrimary":true}],"contactInfo":"private fixture","contactPerson":"private fixture","contactPhone":"private fixture","permitInfo":"private fixture","notes":"private fixture","locationId":99,"rating":5,"savedContacts":["private fixture"],"creator":{"name":"private fixture"},"location":{"id":42,"notes":"private fixture","creator":{"name":"private fixture"}},"user":{"name":"private fixture","phone":"private fixture"}}}"#,
             statusCode: 200
         )
 
@@ -464,8 +464,26 @@ extension APIClientTests {
         XCTAssertEqual(location.expiresAt, "2026-12-09T12:00:00Z")
         XCTAssertEqual(
             Set(Mirror(reflecting: location).children.compactMap(\.label)),
-            Set(["name", "address", "lat", "lng", "type", "photos", "expiresAt"])
+            Set([
+                "name", "address", "lat", "lng", "type", "photos", "expiresAt",
+                "details", "caption", "productionNotes", "access", "entryPoint", "parking",
+                "bestTimeOfDay", "indoorOutdoor", "operatingHours", "permitRequired", "permitCost",
+                "restrictions", "productionDate"
+            ])
         )
+        XCTAssertNil(location.details)
+        XCTAssertNil(location.caption)
+        XCTAssertNil(location.productionNotes)
+        XCTAssertNil(location.access)
+        XCTAssertNil(location.entryPoint)
+        XCTAssertNil(location.parking)
+        XCTAssertNil(location.bestTimeOfDay)
+        XCTAssertNil(location.indoorOutdoor)
+        XCTAssertNil(location.operatingHours)
+        XCTAssertNil(location.permitRequired)
+        XCTAssertNil(location.permitCost)
+        XCTAssertNil(location.restrictions)
+        XCTAssertNil(location.productionDate)
         XCTAssertEqual(location.photos, [
             PublicSharedPhoto(
                 id: 7,
@@ -488,6 +506,71 @@ extension APIClientTests {
             "no-store, no-cache"
         )
         XCTAssertEqual(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Pragma"), "no-cache")
+    }
+
+    func testPublicShareResolutionDecodesApprovedDetailsAndIgnoresUnapprovedFields() async throws {
+        URLProtocolStub.stub(
+            json: """
+            {"share":{
+              "name":"Pier","lat":40.123,"lng":-73.4,"photos":[],"expiresAt":"2026-12-09T12:00:00Z",
+              "details":"Stone pier","caption":"Sunset spot","productionNotes":"Bring a tripod",
+              "access":"Walk-in","entryPoint":"North gate","parking":"Street parking",
+              "bestTimeOfDay":"Golden hour","indoorOutdoor":"Outdoor","operatingHours":"Open all day",
+              "permitRequired":false,"permitCost":0,"restrictions":"No drones",
+              "productionDate":"2026-04-03",
+              "contactPerson":"private fixture","contactPhone":"private fixture",
+              "locationId":99,"rating":5,"savedContacts":["private fixture"],
+              "creator":{"name":"private fixture"},
+              "location":{"id":42,"name":"private fixture","rating":5,"creator":{"name":"private fixture"}},
+              "user":{"name":"private fixture","phone":"private fixture"}
+            }}
+            """,
+            statusCode: 200
+        )
+
+        let location = try await LocationShareService(client: client).resolve(token: "details_fixture")
+
+        XCTAssertEqual(location.details, "Stone pier")
+        XCTAssertEqual(location.caption, "Sunset spot")
+        XCTAssertEqual(location.productionNotes, "Bring a tripod")
+        XCTAssertEqual(location.access, "Walk-in")
+        XCTAssertEqual(location.entryPoint, "North gate")
+        XCTAssertEqual(location.parking, "Street parking")
+        XCTAssertEqual(location.bestTimeOfDay, "Golden hour")
+        XCTAssertEqual(location.indoorOutdoor, "Outdoor")
+        XCTAssertEqual(location.operatingHours, "Open all day")
+        XCTAssertEqual(location.permitRequired, false)
+        XCTAssertEqual(location.permitCost, 0)
+        XCTAssertEqual(location.restrictions, "No drones")
+        XCTAssertEqual(location.productionDate, "2026-04-03")
+    }
+
+    func testPublicSharedPhotoStoresOnlyAllowlistedFields() throws {
+        let json = #"{"id":7,"url":"https://images.example.test/photo.jpg?exp=1","expiresAt":"2026-12-02T14:00:00Z","isPrimary":true,"ownerId":99,"metadata":{"notes":"private fixture"},"location":{"id":42}}"#
+
+        let photo = try JSONDecoder().decode(PublicSharedPhoto.self, from: Data(json.utf8))
+
+        XCTAssertEqual(
+            Set(Mirror(reflecting: photo).children.compactMap(\.label)),
+            Set(["id", "url", "expiresAt", "isPrimary"])
+        )
+        XCTAssertEqual(photo, PublicSharedPhoto(
+            id: 7,
+            url: "https://images.example.test/photo.jpg?exp=1",
+            expiresAt: "2026-12-02T14:00:00Z",
+            isPrimary: true
+        ))
+    }
+
+    func testPublicShareResolutionIgnoresMalformedOptionalPermitCost() async throws {
+        URLProtocolStub.stub(
+            json: #"{"share":{"name":"Pier","lat":40,"lng":-73,"photos":[],"expiresAt":"expiry","permitCost":"unknown"}}"#,
+            statusCode: 200
+        )
+
+        let location = try await LocationShareService(client: client).resolve(token: "malformed_cost")
+
+        XCTAssertNil(location.permitCost)
     }
 
     func testPublicShareExpiryIsRequiredAndMustBeAStringIndependentlyOfPhotoExpiry() async {
