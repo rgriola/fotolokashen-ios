@@ -50,6 +50,7 @@ final class LocationService {
         geocodedAddress: GeocodedAddress,
         photo: UIImage,
         photoLocation: CLLocation?,
+        photoExif: EXIFMetadata? = nil,
         details: String? = nil,          // Location details (free-text from iOS form)
         productionDate: Date? = nil      // Optional production/filming date
     ) async throws -> Location {
@@ -104,7 +105,8 @@ final class LocationService {
                     image: photo,
                     locationId: location.id,
                     location: photoLocation,
-                    caption: nil
+                    caption: nil,
+                    exifMetadata: photoExif
                 )
                 
                 #if DEBUG

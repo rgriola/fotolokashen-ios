@@ -8,11 +8,7 @@ import UIKit
 /// All uploads go through /api/photos/upload for virus scanning,
 /// format validation, and compression before reaching CDN
 ///
-// REVIEW: Two gaps in this service:
-// 1. No EXIF metadata extraction from UIImage before upload — the web app captures cameraMake,
-//    cameraModel, iso, focalLength, aperture, shutterSpeed, etc. from photos before uploading.
-//    iOS sends only GPS data. Solution: Use ImageIO CGImageSource to extract EXIF dictionaries.
-// 2. uploadSecurely() has inconsistent response handling — tries both wrapped { data: ... } and
+// REVIEW: uploadSecurely() has inconsistent response handling — tries both wrapped { data: ... } and
 //    direct SecureUploadResponse formats. Pick one canonical format matching the backend.
 @MainActor
 @Observable
@@ -145,22 +141,11 @@ final class PhotoUploadService: PhotoUploadServicing {
             }
             #endif
             
-            // Use CLLocation GPS, falling back to EXIF GPS
-            let gpsLat = location?.coordinate.latitude ?? exifMetadata?.latitude
-            let gpsLng = location?.coordinate.longitude ?? exifMetadata?.longitude
-            let gpsAlt = location?.altitude ?? exifMetadata?.altitude
-
-            let associateRequest = AssociatePhotoRequest(
-                fileId: secureResponse.upload.fileId,
-                filePath: secureResponse.upload.filePath,
-                url: secureResponse.upload.url,
-                thumbnailUrl: secureResponse.upload.thumbnailUrl,
-                width: secureResponse.upload.width,
-                height: secureResponse.upload.height,
+            let associateRequest = AssociatePhotoRequest.make(
+                upload: secureResponse.upload,
                 caption: caption,
-                gpsLatitude: gpsLat,
-                gpsLongitude: gpsLng,
-                gpsAltitude: gpsAlt
+                location: location,
+                exif: exifMetadata
             )
             
             let photo: Photo = try await apiClient.post(
@@ -359,7 +344,8 @@ final class PhotoUploadService: PhotoUploadServicing {
 
 // MARK: - Request/Response Models
 
-/// Request to associate uploaded photo with a location
+/// Request to associate uploaded photo with a location.
+/// Optional EXIF fields are omitted from the JSON body when nil.
 nonisolated struct AssociatePhotoRequest: Codable {
     let fileId: String
     let filePath: String
@@ -371,6 +357,56 @@ nonisolated struct AssociatePhotoRequest: Codable {
     let gpsLatitude: Double?
     let gpsLongitude: Double?
     let gpsAltitude: Double?
+    var dateTaken: String?
+    var cameraMake: String?
+    var cameraModel: String?
+    var lensMake: String?
+    var lensModel: String?
+    var iso: Int?
+    var focalLength: String?
+    var aperture: String?
+    var shutterSpeed: String?
+    var exposureMode: String?
+    var whiteBalance: String?
+    var flash: String?
+    var orientation: Int?
+    var colorSpace: String?
+
+    /// Builds the association payload. GPS prefers the CLLocation and falls back to EXIF GPS;
+    /// camera/exposure fields come from EXIF.
+    static func make(
+        upload: SecureUploadDetails,
+        caption: String?,
+        location: CLLocation?,
+        exif: EXIFMetadata?
+    ) -> AssociatePhotoRequest {
+        AssociatePhotoRequest(
+            fileId: upload.fileId,
+            filePath: upload.filePath,
+            url: upload.url,
+            thumbnailUrl: upload.thumbnailUrl,
+            width: upload.width,
+            height: upload.height,
+            caption: caption,
+            gpsLatitude: location?.coordinate.latitude ?? exif?.latitude,
+            gpsLongitude: location?.coordinate.longitude ?? exif?.longitude,
+            gpsAltitude: location?.altitude ?? exif?.altitude,
+            dateTaken: exif?.dateTaken.map { ISO8601DateFormatter().string(from: $0) },
+            cameraMake: exif?.cameraMake,
+            cameraModel: exif?.cameraModel,
+            lensMake: exif?.lensMake,
+            lensModel: exif?.lensModel,
+            iso: exif?.iso,
+            focalLength: exif?.focalLength,
+            aperture: exif?.aperture,
+            shutterSpeed: exif?.shutterSpeed,
+            exposureMode: exif?.exposureMode,
+            whiteBalance: exif?.whiteBalance,
+            flash: exif?.flash,
+            orientation: exif?.orientation,
+            colorSpace: exif?.colorSpace
+        )
+    }
 }
 
 /// Wrapped response from /api/photos/upload
