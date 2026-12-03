@@ -217,6 +217,7 @@ final class CreateLocationViewModel {
         guard let location = photoLocation else { return }
 
         let firstPhoto = photoViewModel.photos.first?.originalImage
+        let firstPhotoExif = photoViewModel.photos.first?.exifMetadata
 
         // Fall back to a coordinate-only "address" if reverse-geocoding failed.
         let geocodedAddress: GeocodedAddress
@@ -247,6 +248,7 @@ final class CreateLocationViewModel {
                 geocodedAddress: geocodedAddress,
                 photo: firstPhoto ?? UIImage(),
                 photoLocation: location,
+                photoExif: firstPhotoExif,
                 details: details,
                 productionDate: productionDate
             )
