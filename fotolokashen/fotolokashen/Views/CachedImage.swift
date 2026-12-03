@@ -1,17 +1,16 @@
 import Kingfisher
 import SwiftUI
 
-/// Drop-in replacement for AsyncImage with Kingfisher disk + memory caching.
+/// Drop-in replacement for AsyncImage with Kingfisher memory-only caching.
 ///
 /// Usage:
 /// ```swift
-/// CachedImage(url: ImageKitURL.url(for: path, variant: .card))
+/// CachedImage(url: photo.cardURL)
 ///     .frame(width: 200, height: 150)
 /// ```
 ///
 /// Benefits over AsyncImage:
-/// - Persistent disk cache (survives app restarts)
-/// - Memory cache for instant re-display
+/// - Memory cache for instant re-display without persisting signed URLs or images
 /// - Progressive loading with fade transition
 /// - Automatic retry on failure
 struct CachedImage: View {
@@ -20,6 +19,7 @@ struct CachedImage: View {
 
     var body: some View {
         KFImage(url)
+            .cacheMemoryOnly()
             .resizable()
             .placeholder {
                 Rectangle()
@@ -41,6 +41,7 @@ struct CachedPhaseImage: View {
 
     var body: some View {
         KFImage(url)
+            .cacheMemoryOnly()
             .resizable()
             .placeholder {
                 ZStack {

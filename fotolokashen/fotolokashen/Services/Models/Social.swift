@@ -263,8 +263,7 @@ struct SocialLocationDetail: Equatable, Hashable {
     /// Thumbnail URL from first photo (optimized for list display)
     var thumbnailUrl: String? {
         guard let firstPhoto = photos?.first else { return nil }
-        return ImageKitURL.url(for: firstPhoto.imagekitFilePath, variant: .thumbnail)?.absoluteString
-            ?? "\(ImageKitURL.baseURL)\(firstPhoto.imagekitFilePath)"
+        return firstPhoto.thumbnailURL?.absoluteString
     }
 
     static func == (lhs: SocialLocationDetail, rhs: SocialLocationDetail) -> Bool {

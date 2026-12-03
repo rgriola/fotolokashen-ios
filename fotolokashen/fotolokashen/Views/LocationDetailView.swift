@@ -44,6 +44,7 @@ struct LocationDetailView: View {
 
     @Environment(NetworkMonitor.self) private var networkMonitor
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     /// Photo gallery selection (UI-only, not persisted).
     @State private var selectedPhotoIndex: Int = 0
@@ -312,6 +313,11 @@ struct LocationDetailView: View {
                 await viewModel.loadUserSaveDetails()
             }
             await viewModel.loadPhotos()
+            await viewModel.maintainPhotoURLsUntilCancelled()
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            await viewModel.refreshExpiredPhotos()
         }
     }
 

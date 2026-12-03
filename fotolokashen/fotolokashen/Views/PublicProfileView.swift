@@ -278,6 +278,7 @@ struct PublicProfileView: View {
             if let thumbnailUrl = socialLocation.location.thumbnailUrl,
                let url = URL(string: thumbnailUrl) {
                 KFImage(url)
+                    .cacheMemoryOnly()
                     .resizable()
                     .placeholder {
                         Rectangle()

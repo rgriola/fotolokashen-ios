@@ -17,7 +17,7 @@ struct PhotoGallerySection: View {
     @Binding var showingFullScreenGallery: Bool
     let currentPhotoRevision: () -> UInt64
     var imageSource: (DetailPhoto) -> Source? = { photo in
-        URL(string: photo.url).map { .network($0) }
+        photo.galleryURL.map { .network($0) }
     }
     @State private var photoGeneration = 0
 
@@ -73,6 +73,7 @@ struct PhotoGallerySection: View {
                 TabView(selection: selection) {
                     ForEach(Array(photos.enumerated()), id: \.element.id) { index, photo in
                         KFImage(source: imageSource(photo))
+                            .cacheMemoryOnly()
                             .resizable()
                             .placeholder {
                                 ZStack {
@@ -225,7 +226,7 @@ struct PhotoGalleryFullScreen: View {
     @Binding var isPresented: Bool
     let currentPhotoRevision: () -> UInt64
     var imageSource: (DetailPhoto) -> Source? = { photo in
-        ImageKitURL.url(for: photo.imagekitFilePath, variant: .full).map { .network($0) }
+        photo.fullURL.map { .network($0) }
     }
     @State private var accessibilityState = PhotoGalleryAccessibilityState()
     @State private var photoGeneration = 0
@@ -260,6 +261,7 @@ struct PhotoGalleryFullScreen: View {
                     ForEach(Array(photos.enumerated()), id: \.element.id) { index, photo in
                         // Full-screen uses the full variant URL for highest quality
                         KFImage(source: imageSource(photo))
+                            .cacheMemoryOnly()
                             .resizable()
                             .placeholder {
                                 ProgressView()
@@ -376,8 +378,9 @@ nonisolated struct PhotoPagination: Codable {
 nonisolated struct DetailPhoto: Codable, Identifiable {
     let id: Int
     let imagekitFilePath: String
-    let url: String
-    let thumbnailUrl: String
+    let url: String?
+    let thumbnailUrl: String?
+    let sizes: PhotoSizes?
     let caption: String?
     let width: Int?
     let height: Int?
@@ -388,16 +391,35 @@ nonisolated struct DetailPhoto: Codable, Identifiable {
     let fileSize: Int?
     let mimeType: String?
 
-    /// Convert LocationPhoto array to DetailPhoto array (ImageKit URL construction)
+    var photoURL: URL? {
+        SignedLocationPhotoURL.validatedURL(from: url)
+    }
+
+    var thumbnailURL: URL? {
+        SignedLocationPhotoURL.validatedURL(from: sizes?.thumbnail)
+            ?? SignedLocationPhotoURL.validatedURL(from: thumbnailUrl)
+            ?? photoURL
+    }
+
+    var galleryURL: URL? {
+        SignedLocationPhotoURL.validatedURL(from: sizes?.gallery)
+            ?? photoURL
+    }
+
+    var fullURL: URL? {
+        SignedLocationPhotoURL.validatedURL(from: sizes?.full)
+            ?? photoURL
+    }
+
+    /// Convert LocationPhoto values without constructing URLs from file paths.
     static func fromLocationPhotos(_ photos: [LocationPhoto]) -> [DetailPhoto] {
         photos.map { photo in
             DetailPhoto(
                 id: photo.id,
                 imagekitFilePath: photo.imagekitFilePath,
-                url: ImageKitURL.url(for: photo.imagekitFilePath, variant: .gallery)?.absoluteString
-                    ?? "\(ImageKitURL.baseURL)\(photo.imagekitFilePath)",
-                thumbnailUrl: ImageKitURL.url(for: photo.imagekitFilePath, variant: .thumbnail)?.absoluteString
-                    ?? "\(ImageKitURL.baseURL)\(photo.imagekitFilePath)",
+                url: photo.url,
+                thumbnailUrl: photo.thumbnailUrl,
+                sizes: photo.sizes,
                 caption: nil,
                 width: nil,
                 height: nil,

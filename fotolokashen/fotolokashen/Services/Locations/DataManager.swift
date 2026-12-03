@@ -169,7 +169,7 @@ final class DataManager {
     func fetchPhotos(for locationId: Int) throws -> [CachedPhoto] {
         let predicate = #Predicate<CachedPhoto> { $0.locationId == locationId }
         let descriptor = FetchDescriptor<CachedPhoto>(predicate: predicate)
-        return try modelContext.fetch(descriptor)
+        return try modelContext.fetch(descriptor).filter { !$0.isExpired }
     }
     
     /// Save or update photo in cache
@@ -181,6 +181,9 @@ final class DataManager {
         
         if let existing = existing {
             // Update existing
+            existing.imagekitFilePath = photo.imagekitFilePath
+            existing.url = photo.url
+            existing.thumbnailUrl = photo.thumbnailUrl
             existing.caption = photo.caption
             existing.isPrimary = photo.isPrimary
             existing.lastSyncedAt = Date()

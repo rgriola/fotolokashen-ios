@@ -36,7 +36,10 @@ nonisolated final class DataManagerTests: XCTestCase {
         let photos = try manager.fetchPhotos(for: locationId)
         XCTAssertEqual(photos.count, 2)
         XCTAssertEqual(photos.first { $0.id == photoId }?.caption, "Updated")
-        XCTAssertEqual(photos.first { $0.id == photoId }?.url, "https://example.test/\(photoId)/Original.jpg")
+        XCTAssertEqual(
+            photos.first { $0.id == photoId }?.url,
+            "https://example.test/\(photoId)/Updated.jpg?ik-s=test-signature&ik-t=2000000000"
+        )
         XCTAssertEqual(photos.first { $0.id == otherPhotoId }?.caption, "Unchanged")
     }
 
@@ -61,8 +64,8 @@ nonisolated final class DataManagerTests: XCTestCase {
         CachedPhoto(
             id: id,
             imagekitFilePath: "/test/\(id).jpg",
-            url: "https://example.test/\(id)/\(caption).jpg",
-            thumbnailUrl: "https://example.test/\(id)-thumbnail.jpg",
+            url: "https://example.test/\(id)/\(caption).jpg?ik-s=test-signature&ik-t=2000000000",
+            thumbnailUrl: "https://example.test/\(id)-thumbnail.jpg?ik-s=test-signature&ik-t=2000000000",
             caption: caption,
             uploadedAt: "2026-11-01T00:00:00Z",
             locationId: -190001
