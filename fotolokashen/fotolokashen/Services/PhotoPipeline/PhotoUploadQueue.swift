@@ -213,6 +213,13 @@ actor PhotoUploadQueue {
             emit(.cancelled(jobId: job.id))
             finishJob(job.id)
         } catch {
+            if let apiError = error as? APIError,
+               case .rateLimited = apiError {
+                emit(.failed(jobId: job.id, reason: error.localizedDescription, retryable: true))
+                finishJob(job.id)
+                return
+            }
+
             // Decide whether to retry
             let nextAttempts = job.attempts + 1
             let retryable = isRetryable(error: error)

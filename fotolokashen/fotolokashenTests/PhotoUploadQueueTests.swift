@@ -167,6 +167,39 @@ final class PhotoUploadQueueTests: XCTestCase {
         XCTAssertFalse(retryable, "userAuthenticationRequired is not retryable")
     }
 
+    @MainActor
+    func testRateLimitDoesNotTriggerAutomaticUploadRetries() async {
+        let mock = MockPhotoUploadService()
+        mock.responses = [
+            .failure(APIError.rateLimited(retryNotBefore: Date().addingTimeInterval(600))),
+            .success(MockPhotoUploadService.samplePhoto())
+        ]
+
+        let queue = PhotoUploadQueue(uploader: mock, maxConcurrent: 1, maxAutoRetries: 3)
+        let jobId = UUID()
+        let events = await collectEvents(on: queue, until: { events in
+            events.contains { if case .failed = $0 { return true } else { return false } }
+        }, while: {
+            await queue.enqueue(
+                jobId: jobId,
+                compressedData: self.sampleData(),
+                locationId: 1,
+                caption: nil,
+                exif: nil
+            )
+        })
+
+        XCTAssertEqual(mock.calls.count, 1)
+        guard case .failed(_, let reason, let retryable) = events.first(where: {
+            if case .failed = $0 { return true } else { return false }
+        }) else {
+            XCTFail("Expected failed event")
+            return
+        }
+        XCTAssertTrue(retryable)
+        XCTAssertTrue(reason.contains("Too many requests"))
+    }
+
     // MARK: - Cancellation
 
     @MainActor

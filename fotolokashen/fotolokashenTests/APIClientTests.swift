@@ -189,6 +189,40 @@ final class APIClientTests: XCTestCase {
         }
     }
 
+    func test429MapsRetryAfterSecondsToRateLimitedError() async {
+        URLProtocolStub.stub(
+            json: #"{"error":"Too many requests","code":"RATE_LIMITED"}"#,
+            statusCode: 429,
+            headers: ["Retry-After": "120"]
+        )
+
+        do {
+            let _: Echo = try await client.get("/api/test", authenticated: false)
+            XCTFail("Expected rate-limit error")
+        } catch APIError.rateLimited(let retryNotBefore) {
+            XCTAssertEqual(retryNotBefore.timeIntervalSinceNow, 120, accuracy: 2)
+        } catch {
+            XCTFail("Wrong error: \(error)")
+        }
+    }
+
+    func testRetryAfterParserAcceptsHTTPDateAndUsesFallbackForInvalidHeader() {
+        let now = Date(timeIntervalSince1970: 0)
+        let httpDate = APIError.retryNotBefore(
+            from: "Thu, 01 Jan 1970 00:01:00 GMT",
+            now: now
+        )
+        let fallback = APIError.retryNotBefore(from: "invalid", now: now)
+        let cappedDate = APIError.retryNotBefore(
+            from: "Tue, 01 Jan 2030 00:00:00 GMT",
+            now: now
+        )
+
+        XCTAssertEqual(httpDate, Date(timeIntervalSince1970: 60))
+        XCTAssertEqual(fallback, Date(timeIntervalSince1970: 60))
+        XCTAssertEqual(cappedDate, Date(timeIntervalSince1970: 7 * 24 * 60 * 60))
+    }
+
     func test400WithErrorBodyMapsToAPIError() async {
         URLProtocolStub.stub(
             json: #"{"error":"invalid input","code":"VALIDATION_FAILED"}"#,
@@ -253,6 +287,38 @@ final class APIClientTests: XCTestCase {
 }
 
 extension APIClientTests {
+    func testSecurePhotoUploadMaps429RetryAfterHeader() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [URLProtocolStub.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+
+        URLProtocolStub.stub(
+            json: #"{"error":"Too many requests","code":"RATE_LIMITED"}"#,
+            statusCode: 429,
+            headers: ["Retry-After": "90"]
+        )
+        let service = PhotoUploadService(
+            uploadSession: session,
+            accessTokenProvider: { "test-access-token" }
+        )
+
+        do {
+            _ = try await service.uploadCompressedPhoto(
+                data: Data([1, 2, 3]),
+                locationId: 7,
+                location: nil,
+                caption: nil,
+                exifMetadata: nil
+            )
+            XCTFail("Expected rate-limit error")
+        } catch APIError.rateLimited(let retryNotBefore) {
+            XCTAssertEqual(retryNotBefore.timeIntervalSinceNow, 90, accuracy: 2)
+        } catch {
+            XCTFail("Wrong error: \(error)")
+        }
+    }
+
     // MARK: - Location Share API
 
     func testCreateShareUsesAuthenticatedBodylessPostAndValidatesReturnedURL() async throws {

@@ -165,6 +165,9 @@ struct AppRootView: View {
                 LaunchTimer.mark("Scene became active (from background) — re-checking auth")
                 #endif
                 authService.checkAuthStatus()
+                Task {
+                    await SyncService.shared.syncAll()
+                }
             }
         }
     }

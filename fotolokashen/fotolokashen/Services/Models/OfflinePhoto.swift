@@ -14,6 +14,7 @@ final class OfflinePhoto {
     var queuedAt: Date
     var retryCount: Int
     var lastRetryAt: Date?
+    var retryNotBefore: Date?
     var errorMessage: String?
     
     init(
@@ -34,6 +35,7 @@ final class OfflinePhoto {
         self.queuedAt = Date()
         self.retryCount = 0
         self.lastRetryAt = nil
+        self.retryNotBefore = nil
         self.errorMessage = nil
     }
     
@@ -41,11 +43,21 @@ final class OfflinePhoto {
     var shouldRetry: Bool {
         retryCount < 3
     }
+
+    func isEligible(for date: Date) -> Bool {
+        shouldRetry && (retryNotBefore.map { $0 <= date } ?? true)
+    }
     
     /// Mark as retried
     func markRetried() {
         retryCount += 1
         lastRetryAt = Date()
+        retryNotBefore = nil
+    }
+
+    func deferRetry(until date: Date, message: String) {
+        retryNotBefore = date
+        errorMessage = message
     }
     
     /// Set error

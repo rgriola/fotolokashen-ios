@@ -13,7 +13,7 @@ nonisolated enum Log {
 
     enum Failure: String, Sendable {
         case cancelled, offline, timedOut, transport, decoding
-        case unauthorized, forbidden, notFound, invalidResponse, server, rejected, other
+        case unauthorized, forbidden, notFound, rateLimited, invalidResponse, server, rejected, other
     }
 
     // Never use localizedDescription, NSError.userInfo, or server error text in logs.
@@ -34,6 +34,7 @@ nonisolated enum Log {
             case .unauthorized: return .unauthorized
             case .forbidden: return .forbidden
             case .notFound: return .notFound
+            case .rateLimited: return .rateLimited
             case .invalidResponse: return .invalidResponse
             case .decodingFailed: return .decoding
             case .apiError: return .rejected
