@@ -63,40 +63,22 @@ When logging into iOS the map view shows behind the login sheet. It seems the ap
 \*\*\* Issue user logging in
 User on iOS recieved an error "Token Exchange Failed" handleAuthorizaionCodeGrant this tracks to the file attached. I logged in without issue.
 
-Vercel Console:
+Dec 2 2026
+When a user shares a location that is private it cannot be viewed by anyone other than the Owner of the location.  I would like to show a warning to this effect when the user taps share, using our warning messaging. 
 
-2026-10-12 18:22:35.680 [error] [OAuth Token] Authorization code grant error: Error [PrismaClientKnownRequestError]:
-Invalid `prisma.session.create()` invocation:
+Would there be a security issue if sharing a URL allowed someone with the URL to view a location without signing in or being registered?  
 
-Unique constraint failed on the fields: (`token`)
-at async I (.next/server/chunks/[root-of-the-server]**0bf20d3b.\_.js:1:3716)
-at async u (.next/server/chunks/[root-of-the-server]**0bf20d3b._.js:1:9317)
-at async d (.next/server/chunks/[root-of-the-server]\_\_0bf20d3b._.js:1:10358) {
-code: 'P2002',
-meta: [Object],
-clientVersion: '6.19.3'
-}
-2026-10-12 18:22:35.680 [error] [OAuth Token] Error details: {
-code: 'bb6rqx0hGJ9eZ1qIc85V6jod4mBV2ZfALfBoGhd-aYM',
-client*id: 'fotolokashen-ios',
-error: '\n' +
-'Invalid `prisma.session.create()` invocation:\n' +
-'\n' +
-'\n' +
-'Unique constraint failed on the fields: (`token`)',
-stack: 'PrismaClientKnownRequestError: \n' +
-'Invalid `prisma.session.create()` invocation:\n' +
-'\n' +
-'\n' +
-'Unique constraint failed on the fields: (`token`)\n' +
-' at ei.handleRequestError (/var/task/node_modules/@prisma/client/runtime/library.js:121:7268)\n' +
-' at ei.handleAndLogRequestError (/var/task/node_modules/@prisma/client/runtime/library.js:121:6593)\n' +
-' at ei.request (/var/task/node_modules/@prisma/client/runtime/library.js:121:6300)\n' +
-' at async a (/var/task/node_modules/@prisma/client/runtime/library.js:130:9551)\n' +
-' at async I (/var/task/.next/server/chunks/[root-of-the-server]\_\_0bf20d3b.*.js:1:3716)\n' +
-' at async rW.do (/var/task/node*modules/next/dist/compiled/next-server/app-route-turbo.runtime.prod.js:5:20169)\n' +
-' at async rW.handle (/var/task/node_modules/next/dist/compiled/next-server/app-route-turbo.runtime.prod.js:5:24949)\n' +
-' at async u (/var/task/.next/server/chunks/[root-of-the-server]\_\_0bf20d3b.*.js:1:9317)\n' +
-' at async rW.handleResponse (/var/task/node*modules/next/dist/compiled/next-server/app-route-turbo.runtime.prod.js:1:104211)\n' +
-' at async d (/var/task/.next/server/chunks/[root-of-the-server]\_\_0bf20d3b.*.js:1:10358)'
-}
+Can you review these requests, no code. 
+
+Dec 2 2026
+.....
+
+1. Unlisted and Private locations are the same. Change all unlisted location options to private and update code to remove unlisted options. This is will require a script.  Public, Private and People I Follow (rather than people who choose to follow me) are the only options for viewing locations. 
+
+2. Yes add the share warning. 
+
+3. Hide contact details from signed out viewers. We should also explore signed or expiring URL's with the photo consideration. Remove the JWT fallback. 
+
+4. I like the share-link design, removing the exsisting URL since it exposes data. 
+
+Show me a phased plan prior to coding and any other questions. 
