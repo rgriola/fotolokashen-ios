@@ -785,6 +785,41 @@ extension APIClientTests {
     }
 }
 
+/// Holds a real URLSession response until the test changes the intent/session.
+final class DelayedShareProtocol: URLProtocol {
+    private static let requests = Mutex(0)
+    private static let gate = DispatchSemaphore(value: 0)
+    static var count: Int { requests.withLock { $0 } }
+    static func release() { gate.signal() }
+
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.requests.withLock { $0 += 1 }
+        Self.gate.wait()
+        guard let url = request.url else { return }
+        let status: Int
+        switch url.lastPathComponent {
+        case "error_404": status = 404
+        case "error_503": status = 503
+        default: status = 200
+        }
+        guard let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(
+            self,
+            didLoad: Data(#"{"share":{"name":"Pier","lat":1,"lng":2,"photos":[],"expiresAt":"later"}}"#.utf8)
+        )
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 // MARK: - URLProtocolStub
 
 /// In-memory URLProtocol that returns a canned response for every request.

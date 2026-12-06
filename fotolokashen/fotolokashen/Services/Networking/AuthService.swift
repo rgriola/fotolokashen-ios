@@ -56,8 +56,8 @@ final class AuthService: TokenRefreshing {
 
     // In-flight token refresh, shared by concurrent callers
     @ObservationIgnored var refreshTask: Task<Void, Error>?
-    @ObservationIgnored private(set) var sessionGeneration = UUID()
-    @ObservationIgnored var isLoggingOut = false
+    private(set) var sessionGeneration = UUID()
+    var isLoggingOut = false
     // APIClient may call back into refresh or synchronously post a 401
     // notification before getCurrentUser() returns to its caller.
     @TaskLocal static var profileRequestGeneration: UUID?

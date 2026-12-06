@@ -1,5 +1,6 @@
 import CoreLocation
 import SwiftUI
+import UIKit
 
 // MARK: - Notification Names
 extension Notification.Name {
@@ -46,6 +47,7 @@ struct LoginView: View {
     @State private var showAccountExistsAlert = false
     @State private var showPasswordResetComplete = false
     @State private var pendingLoginTask: Task<Void, Never>?
+    @AccessibilityFocusState private var loginErrorFocused: Bool
 
     var body: some View {
         ZStack {
@@ -114,6 +116,13 @@ struct LoginView: View {
                 authService.errorMessage = nil
                 showAccountExistsAlert = true
             }
+        }
+        .task(id: authService.errorMessage) {
+            guard authService.errorMessage != nil,
+                  authService.errorMessage != "You already have an account. Please log in." else { return }
+            await Task.yield()
+            guard !Task.isCancelled, authService.errorMessage != nil else { return }
+            loginErrorFocused = true
         }
         // MARK: - Native Sheets & Alerts
         .sheet(isPresented: $showAwaitingVerification) {
@@ -264,6 +273,7 @@ struct LoginView: View {
 
             if let error = authService.errorMessage {
                 Text(error)
+                    .accessibilityFocused($loginErrorFocused)
                     .font(.caption)
                     .foregroundStyle(Color.white)
                     .multilineTextAlignment(.center)
@@ -383,6 +393,7 @@ private struct CheckEmailSheet: View {
 struct LoggedInView: View {
     private let locationStore = LocationStore.shared
     @Environment(DeepLinkManager.self) private var deepLinkManager
+    @Environment(ShareMapFlow.self) private var shareMap
     @State private var selectedTab = 0
     @State private var previousTab = 0
     @State private var showingCamera = false
@@ -439,6 +450,14 @@ struct LoggedInView: View {
                 .tag(4)
         }
         .tint(.brand)
+        .onChange(of: shareMap.pin?.id, initial: true) { _, id in
+            guard let pin = shareMap.pin, pin.id == id else { return }
+            selectedTab = 0
+            UIAccessibility.post(
+                notification: .announcement,
+                argument: "Shared location: \(pin.name) is ready on Map. If another screen is open, finish it to view the map."
+            )
+        }
         .onChange(of: selectedTab) { _, newTab in
             if newTab == 2 {
                 // Capture tab tapped — open camera and bounce back
@@ -545,4 +564,5 @@ struct LoggedInView: View {
         .environment(AuthService())
         .environment(DeepLinkManager.shared)
         .environment(NetworkMonitor.shared)
+        .environment(ShareMapFlow())
 }

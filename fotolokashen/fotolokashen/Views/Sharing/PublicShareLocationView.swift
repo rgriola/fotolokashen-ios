@@ -6,6 +6,8 @@ import UIKit
 @MainActor
 struct PublicShareLocationView: View {
     let token: String
+    let onShowOnMap: () -> Void
+    @Environment(AuthService.self) private var authService
 
     @AccessibilityFocusState private var isResultFocused: Bool
     @State private var location: PublicSharedLocation?
@@ -31,10 +33,27 @@ struct PublicShareLocationView: View {
                                 .accessibilityLabel("Type: \(type)")
                         }
 
-                        if let address = location.address, !address.isEmpty {
+                        if ShareMapFlow.validCoordinate(latitude: location.lat, longitude: location.lng) {
+                            Button(action: onShowOnMap) {
+                                Label {
+                                    VStack(alignment: .leading) {
+                                        if let address = nonEmpty(location.address) {
+                                            Text(address)
+                                        }
+                                        Text(authService.isAuthenticated ? "Show on Map" : "Sign in to view on Map")
+                                            .font(.headline)
+                                    }
+                                } icon: {
+                                    Image(systemName: AppIcons.mappin)
+                                        .accessibilityHidden(true)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            }
+                            .accessibilityHint(authService.isAuthenticated
+                                ? "Opens this shared coordinate in the Fotolokashen map."
+                                : "Closes this sheet and prompts you to sign in before viewing the map.")
+                        } else if let address = nonEmpty(location.address) {
                             Label(address, systemImage: AppIcons.mappin)
-                                .font(.body)
-                                .accessibilityLabel("Address: \(address)")
                         }
 
                         if let details = nonEmpty(location.details) {
