@@ -16,6 +16,8 @@ import SwiftUI
 //    the unused cluster classes.
 struct MapView: View {
     @Environment(AuthService.self) private var authService
+    @Environment(ShareMapFlow.self) private var shareMap
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .title3) private var friendsControlSize: CGFloat = 50
     @ScaledMetric(relativeTo: .title2) private var locationControlSize: CGFloat = 50
     private let locationStore = LocationStore.shared
@@ -23,12 +25,13 @@ struct MapView: View {
     @State private var selectedLocation: Location?
     @State private var selectedReadOnlyContext: ReadOnlyLocationContext?
     @State private var centerOnUserLocation = false
-    @State private var focusCoordinate: CLLocationCoordinate2D?
+    @State private var focusRequest: MapFocusRequest?
     @State private var showFriendsLocations = false
     @State private var friendsLocations: [MapSocialLocation] = []
     @State private var isLoadingFriends = false
     @State private var placeSearchService = MapPlaceSearchService()
     @State private var searchedPlacePin: SearchedPlacePin?
+    @State private var searchResolutionID: UUID?
     
     var body: some View {
         NavigationStack {
@@ -39,8 +42,10 @@ struct MapView: View {
                     socialLocations: showFriendsLocations ? friendsLocations : [],
                     selectedLocation: $selectedLocation,
                     centerOnUserLocation: $centerOnUserLocation,
-                    focusCoordinate: $focusCoordinate,
+                    focusRequest: $focusRequest,
                     searchedPlacePin: $searchedPlacePin,
+                    sharedPin: shareMap.pin,
+                    reduceMotion: reduceMotion,
                     onMarkerTap: { location in
                         selectedLocation = location
                     },
@@ -56,9 +61,26 @@ struct MapView: View {
                 .ignoresSafeArea()
                 .overlay(alignment: .top) {
                     MapPlaceSearchOverlay(searchService: placeSearchService) { suggestion in
-                        Task { await resolveSearchSelection(suggestion) }
+                        let id = UUID()
+                        searchResolutionID = id
+                        Task { await resolveSearchSelection(suggestion, id: id) }
                     }
                     .padding(.top, 8)
+                }
+                .overlay(alignment: .bottom) {
+                    if let pin = shareMap.pin {
+                        VStack {
+                            Text("Shared location: \(pin.name)")
+                                .font(.headline)
+                                .padding(8)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                            Button("Remove shared pin", systemImage: "xmark.circle") {
+                                shareMap.removePin()
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                        .padding(.bottom, max(44, friendsControlSize, locationControlSize) + 32)
+                    }
                 }
                 
                 // Bottom buttons
@@ -143,23 +165,36 @@ struct MapView: View {
         }
         .onChange(of: locationStore.mapFocusLocation) { _, location in
             if let loc = location {
+                shareMap.removePin()
                 selectedLocation = loc
-                focusCoordinate = CLLocationCoordinate2D(
+                focusRequest = MapFocusRequest(coordinate: CLLocationCoordinate2D(
                     latitude: loc.latitude,
                     longitude: loc.longitude
-                )
+                ))
                 locationStore.mapFocusLocation = nil
             }
         }
         .onChange(of: locationStore.mapFocusReadOnlyContext) { _, context in
             if let ctx = context {
+                shareMap.removePin()
                 selectedReadOnlyContext = ctx
-                focusCoordinate = CLLocationCoordinate2D(
+                focusRequest = MapFocusRequest(coordinate: CLLocationCoordinate2D(
                     latitude: ctx.location.latitude,
                     longitude: ctx.location.longitude
-                )
+                ))
                 locationStore.mapFocusReadOnlyContext = nil
             }
+        }
+        .onChange(of: shareMap.pin?.id, initial: true) { _, id in
+            guard let pin = shareMap.pin, pin.id == id else {
+                if focusRequest?.sharePinID != nil { focusRequest = nil }
+                return
+            }
+            searchResolutionID = nil
+            searchedPlacePin = nil
+            focusRequest = MapFocusRequest(coordinate: CLLocationCoordinate2D(
+                latitude: pin.latitude, longitude: pin.longitude
+            ), sharePinID: pin.id)
         }
     }
 
@@ -182,20 +217,36 @@ struct MapView: View {
     }
 
     /// Resolves a tapped Apple Maps suggestion to a coordinate and focuses the map there.
-    private func resolveSearchSelection(_ suggestion: MKLocalSearchCompletion) async {
+    private func resolveSearchSelection(_ suggestion: MKLocalSearchCompletion, id: UUID) async {
         do {
             guard let mapItem = try await placeSearchService.resolve(suggestion) else { return }
+            guard searchResolutionID == id, !Task.isCancelled else { return }
             let coordinate = mapItem.placemark.coordinate
-            focusCoordinate = coordinate
+            shareMap.removePin()
+            focusRequest = MapFocusRequest(coordinate: coordinate)
             searchedPlacePin = SearchedPlacePin(coordinate: coordinate, name: mapItem.name ?? suggestion.title)
         } catch {
             #if DEBUG
             dlog("MapView", "Failed to resolve search selection")
             #endif
         }
-        placeSearchService.clear()
+        if searchResolutionID == id {
+            searchResolutionID = nil
+            placeSearchService.clear()
+        }
     }
 
+}
+
+struct MapFocusRequest {
+    let id = UUID()
+    let coordinate: CLLocationCoordinate2D
+    var sharePinID: UUID?
+
+    init(coordinate: CLLocationCoordinate2D, sharePinID: UUID? = nil) {
+        self.coordinate = coordinate
+        self.sharePinID = sharePinID
+    }
 }
 
 /// A dropped pin for an Apple Maps search result, shown until the next search selection.
@@ -217,8 +268,10 @@ struct ClusteredMapView: UIViewRepresentable {
     let socialLocations: [MapSocialLocation]
     @Binding var selectedLocation: Location?
     @Binding var centerOnUserLocation: Bool
-    @Binding var focusCoordinate: CLLocationCoordinate2D?
+    @Binding var focusRequest: MapFocusRequest?
     @Binding var searchedPlacePin: SearchedPlacePin?
+    let sharedPin: ShareMapFlow.Pin?
+    let reduceMotion: Bool
     let onMarkerTap: (Location) -> Void
     let onSocialMarkerTap: (MapSocialLocation) -> Void
     var bottomControlsInset: CGFloat = 0
@@ -257,6 +310,16 @@ struct ClusteredMapView: UIViewRepresentable {
         dlog("MapView", "updateUIView: \(locations.count) locations, \(socialLocations.count) social locations")
         #endif
         
+        updateCameraRequests(on: mapView, coordinator: context.coordinator)
+        updateSearchedPlaceMarker(on: mapView, coordinator: context.coordinator)
+        updateSharedPinMarker(on: mapView, coordinator: context.coordinator)
+        updateLocationMarkers(on: mapView, coordinator: context.coordinator)
+    }
+
+    private func updateCameraRequests(
+        on mapView: GMSMapView,
+        coordinator: Coordinator
+    ) {
         // Handle center on user location request
         if centerOnUserLocation {
             if let userLocation = mapView.myLocation {
@@ -277,37 +340,95 @@ struct ClusteredMapView: UIViewRepresentable {
         }
 
         // Handle focus on a specific location (e.g. from address tap)
-        if let coordinate = focusCoordinate {
+        if let request = focusRequest {
+            let coordinate = request.coordinate
+            coordinator.hasPerformedInitialFit = true
+            coordinator.hasCenteredOnUserGPS = true
+            coordinator.isWaitingForInitialFitToSettle = false
             let camera = GMSCameraPosition.camera(
                 withLatitude: coordinate.latitude,
                 longitude: coordinate.longitude,
                 zoom: 15.0
             )
-            mapView.animate(to: camera)
+            if request.sharePinID != nil && reduceMotion {
+                mapView.camera = camera
+            } else {
+                mapView.animate(to: camera)
+            }
             DispatchQueue.main.async {
-                self.focusCoordinate = nil
+                if self.focusRequest?.id == request.id {
+                    self.focusRequest = nil
+                }
             }
         }
+    }
 
+    private func updateSearchedPlaceMarker(
+        on mapView: GMSMapView,
+        coordinator: Coordinator
+    ) {
         // Show/update the dropped pin for the currently searched Apple Maps place
         if let pin = searchedPlacePin {
-            context.coordinator.searchMarker?.map = nil
+            coordinator.searchMarker?.map = nil
             let marker = GMSMarker(position: pin.coordinate)
             marker.title = pin.name
             marker.icon = GMSMarker.markerImage(with: .systemRed)
             marker.map = mapView
-            context.coordinator.searchMarker = marker
+            coordinator.searchMarker = marker
+        } else {
+            coordinator.searchMarker?.map = nil
+            coordinator.searchMarker = nil
         }
-        
-        // Clear existing markers and polylines
-        context.coordinator.markers.forEach { $0.map = nil }
-        context.coordinator.markers.removeAll()
-        context.coordinator.polylines.forEach { $0.map = nil }
-        context.coordinator.polylines.removeAll()
-        
-        // Add markers directly to map at exact GPS locations (no clustering)
+    }
+
+    private func updateSharedPinMarker(
+        on mapView: GMSMapView,
+        coordinator: Coordinator
+    ) {
+        if coordinator.sharedPinID != sharedPin?.id {
+            coordinator.sharedMarker?.map = nil
+            coordinator.sharedMarker = nil
+            coordinator.sharedPinID = sharedPin?.id
+            if let pin = sharedPin {
+                let marker = GMSMarker(position: CLLocationCoordinate2D(
+                    latitude: pin.latitude, longitude: pin.longitude
+                ))
+                marker.title = "Shared location: \(pin.name)"
+                marker.icon = GMSMarker.markerImage(with: .systemRed)
+                marker.map = mapView
+                coordinator.sharedMarker = marker
+            }
+        }
+    }
+
+    private func updateLocationMarkers(
+        on mapView: GMSMapView,
+        coordinator: Coordinator
+    ) {
+        clearLocationOverlays(coordinator: coordinator)
         var bounds = GMSCoordinateBounds()
-        
+        addLocationMarkers(on: mapView, coordinator: coordinator, bounds: &bounds)
+        addSocialLocationMarkers(on: mapView, coordinator: coordinator, bounds: &bounds)
+        fitInitialCameraIfNeeded(on: mapView, coordinator: coordinator, bounds: bounds)
+
+        // Draw polylines for grouped locations
+        drawGroupPolylines(locations: locations, on: mapView, coordinator: coordinator)
+    }
+
+    private func clearLocationOverlays(coordinator: Coordinator) {
+        // Clear existing markers and polylines
+        coordinator.markers.forEach { $0.map = nil }
+        coordinator.markers.removeAll()
+        coordinator.polylines.forEach { $0.map = nil }
+        coordinator.polylines.removeAll()
+    }
+
+    private func addLocationMarkers(
+        on mapView: GMSMapView,
+        coordinator: Coordinator,
+        bounds: inout GMSCoordinateBounds
+    ) {
+        // Add markers directly to map at exact GPS locations (no clustering)
         // Add location markers
         for location in locations {
             let position = CLLocationCoordinate2D(
@@ -322,10 +443,16 @@ struct ClusteredMapView: UIViewRepresentable {
             marker.userData = location
             marker.map = mapView
             
-            context.coordinator.markers.append(marker)
+            coordinator.markers.append(marker)
             bounds = bounds.includingCoordinate(position)
         }
+    }
 
+    private func addSocialLocationMarkers(
+        on mapView: GMSMapView,
+        coordinator: Coordinator,
+        bounds: inout GMSCoordinateBounds
+    ) {
         // Add social location markers (friends' locations - camera icon with type color)
         for socialLocation in socialLocations {
             let position = CLLocationCoordinate2D(
@@ -340,20 +467,23 @@ struct ClusteredMapView: UIViewRepresentable {
             marker.userData = socialLocation
             marker.map = mapView
             
-            context.coordinator.markers.append(marker)
+            coordinator.markers.append(marker)
             bounds = bounds.includingCoordinate(position)
         }
-        
-        // Only auto-fit on first load
-        if !locations.isEmpty && !context.coordinator.hasPerformedInitialFit {
-            let update = GMSCameraUpdate.fit(bounds, withPadding: 50.0)
-            context.coordinator.isWaitingForInitialFitToSettle = true
-            mapView.animate(with: update)
-            context.coordinator.hasPerformedInitialFit = true
-        }
+    }
 
-        // Draw polylines for grouped locations
-        drawGroupPolylines(locations: locations, on: mapView, coordinator: context.coordinator)
+    private func fitInitialCameraIfNeeded(
+        on mapView: GMSMapView,
+        coordinator: Coordinator,
+        bounds: GMSCoordinateBounds
+    ) {
+        // Only auto-fit on first load
+        if !locations.isEmpty && !coordinator.hasPerformedInitialFit {
+            let update = GMSCameraUpdate.fit(bounds, withPadding: 50.0)
+            coordinator.isWaitingForInitialFitToSettle = true
+            mapView.animate(with: update)
+            coordinator.hasPerformedInitialFit = true
+        }
     }
     
     func makeCoordinator() -> Coordinator {
@@ -458,6 +588,8 @@ struct ClusteredMapView: UIViewRepresentable {
         var markers: [GMSMarker] = []
         var polylines: [GMSPolyline] = []
         var searchMarker: GMSMarker?
+        var sharedMarker: GMSMarker?
+        var sharedPinID: UUID?
         private var locationObservation: NSKeyValueObservation?
         
         init(_ parent: ClusteredMapView) {
@@ -529,4 +661,5 @@ struct ClusteredMapView: UIViewRepresentable {
     MapView()
         .environment(AuthService())
         .environment(NetworkMonitor.shared)
+        .environment(ShareMapFlow())
 }

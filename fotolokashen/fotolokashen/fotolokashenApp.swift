@@ -79,10 +79,13 @@ struct FotolokashenApp: App {
 struct AppRootView: View {
     @Environment(AuthService.self) private var authService
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let deepLinkManager = DeepLinkManager.shared
     @State private var hasAppearedOnce = false
     @State private var publicShare: PendingPublicShare?
+    @State private var shareMap = ShareMapFlow()
+    @AccessibilityFocusState private var signInInstructionFocused: Bool
 
     var body: some View {
         #if DEBUG
@@ -101,6 +104,29 @@ struct AppRootView: View {
                 }
             }
         }
+        .environment(shareMap)
+        .safeAreaInset(edge: .top) {
+            if showShareSignInInstruction {
+                let layout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading))
+                    : AnyLayout(HStackLayout())
+                layout {
+                    Text("Sign in to view the shared location on the map.")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityFocused($signInInstructionFocused)
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        Spacer()
+                    }
+                    Button {
+                        shareMap.cancel()
+                    } label: {
+                        Text("Cancel").frame(minWidth: 44, minHeight: 44)
+                    }
+                }
+                .padding()
+                .background(.regularMaterial)
+            }
+        }
         .onChange(of: deepLinkManager.pendingShareToken, initial: true) { _, _ in
             presentPendingPublicShare()
         }
@@ -108,11 +134,18 @@ struct AppRootView: View {
             isPresented: Binding(
                 get: { publicShare != nil },
                 set: { if !$0 { publicShare = nil } }
-            )
+            ),
+            onDismiss: {
+                if publicShare == nil { shareMap.sheetDidDismiss() }
+            }
         ) {
             NavigationStack {
                 if let share = publicShare {
-                    PublicShareLocationView(token: share.token)
+                    PublicShareLocationView(token: share.token) {
+                        guard publicShare?.id == share.id else { return }
+                        shareMap.begin(token: share.token)
+                        publicShare = nil
+                    }
                         // A new delivery replaces in-memory content and cancels the
                         // previous view's tasks without replacing the open sheet.
                         .id(share.id)
@@ -137,6 +170,55 @@ struct AppRootView: View {
             // A link may have arrived before restoration determined the session.
             if signedIn { clearPendingLoginLinks() }
         }
+        .onChange(of: sessionStatus) { old, new in
+            if old.signedIn && (!new.signedIn || old.generation != new.generation) {
+                shareMap.cancel()
+                publicShare = nil
+            }
+        }
+        .task(id: showShareSignInInstruction) {
+            guard showShareSignInInstruction else { return }
+            await Task.yield()
+            guard !Task.isCancelled, showShareSignInInstruction else { return }
+            signInInstructionFocused = true
+        }
+        .task(id: resolutionKey) {
+            guard let id = shareMap.intent?.id, shareMap.intent?.sheetDismissed == true,
+                  hasSignedInSession, !authService.isLoggingOut else { return }
+            let generation = authService.sessionGeneration
+            await shareMap.resolve(id: id) {
+                hasSignedInSession && !authService.isLoggingOut &&
+                    authService.sessionGeneration == generation
+            }
+        }
+        .task(id: shareMap.pin?.id) {
+            guard let pin = shareMap.pin else { return }
+            while !Task.isCancelled {
+                let remaining = pin.expiresAt.timeIntervalSinceNow
+                if remaining <= 0 {
+                    shareMap.removeExpiredPin(id: pin.id)
+                    return
+                }
+                // Periodically recheck wall time, including clock changes.
+                do {
+                    try await Task.sleep(for: .seconds(min(remaining, 60)))
+                } catch {
+                    return
+                }
+            }
+        }
+        .alert(
+            shareMap.failure?.title ?? "Shared Location",
+            isPresented: Binding(
+                get: { shareMap.failure != nil },
+                set: { if !$0 { shareMap.failure = nil } }
+            ),
+            presenting: shareMap.failure
+        ) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { failure in
+            Text(failure.message)
+        }
         .onOpenURL { url in
             if !handleDeepLink(url) {
                 if url.scheme == "fotolokashen" {
@@ -152,6 +234,9 @@ struct AppRootView: View {
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
+                if let pin = shareMap.pin {
+                    shareMap.removeExpiredPin(id: pin.id)
+                }
                 // Skip the first activation — AuthService.init() already checked auth.
                 // Only re-check when returning from background.
                 guard hasAppearedOnce else {
@@ -176,6 +261,27 @@ struct AppRootView: View {
         !authService.isRestoringInitialSession && authService.isAuthenticated
     }
 
+    private var showShareSignInInstruction: Bool {
+        !authService.isRestoringInitialSession && !authService.isAuthenticated &&
+            publicShare == nil && shareMap.intent?.sheetDismissed == true
+    }
+
+    private var sessionStatus: ShareSessionStatus {
+        ShareSessionStatus(
+            signedIn: authService.isAuthenticated,
+            generation: authService.sessionGeneration
+        )
+    }
+
+    private var resolutionKey: ShareResolutionKey {
+        ShareResolutionKey(
+            id: shareMap.intent?.id,
+            dismissed: shareMap.intent?.sheetDismissed == true,
+            signedIn: hasSignedInSession && !authService.isLoggingOut,
+            session: authService.sessionGeneration
+        )
+    }
+
     private func handleDeepLink(_ url: URL) -> Bool {
         guard deepLinkManager.handleURL(url) else { return false }
         // Consume synchronously as well as observing cold-start delivery. SwiftUI
@@ -189,7 +295,20 @@ struct AppRootView: View {
     private func presentPendingPublicShare() {
         guard let token = deepLinkManager.pendingShareToken else { return }
         deepLinkManager.clearPendingShare()
+        shareMap.cancel()
         publicShare = PendingPublicShare(token: token)
+    }
+
+    private struct ShareResolutionKey: Equatable {
+        let id: UUID?
+        let dismissed: Bool
+        let signedIn: Bool
+        let session: UUID
+    }
+
+    private struct ShareSessionStatus: Equatable {
+        let signedIn: Bool
+        let generation: UUID
     }
 
     private func clearPendingLoginLinks() {
