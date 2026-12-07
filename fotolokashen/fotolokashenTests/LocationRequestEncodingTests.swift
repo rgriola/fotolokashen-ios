@@ -140,6 +140,31 @@ nonisolated final class LocationRequestEncodingTests: XCTestCase {
         }
     }
 
+    func testMissingSaveVisibilityAndVersionDoNotInheritNestedLocationValues() throws {
+        let json = """
+        {
+          "id": 201, "userId": 301, "locationId": 101,
+          "location": {
+            "id": 101, "name": "Synthetic", "lat": 1, "lng": 2,
+            "createdAt": "2026-01-01T00:00:00Z",
+            "visibility": "public", "visibilityVersion": 99
+          }
+        }
+        """
+        let decoder = JSONDecoder()
+        let detail = try decoder.decode(
+            UserSaveDetailResponse.self, from: Data("{\"userSave\":\(json)}".utf8)
+        )
+        let list = try decoder.decode(
+            LocationsResponse.self, from: Data("{\"locations\":[\(json)]}".utf8)
+        )
+        for location in [detail.userSave.unwrappedLocation, try XCTUnwrap(list.unwrappedLocations.first)] {
+            XCTAssertEqual(location.userSaveId, 201)
+            XCTAssertNil(location.confirmedVisibility)
+            XCTAssertNil(location.visibilityVersion)
+        }
+    }
+
     private func versionedSaveResponse() -> Data {
         Data("""
         {

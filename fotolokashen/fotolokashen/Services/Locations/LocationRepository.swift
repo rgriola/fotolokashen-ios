@@ -62,7 +62,13 @@ final class LocationRepository {
         var visibility: LocationVisibility?
         var version: Int?
         var isUnconfirmed = false
+        var readConflict: ReadConflict?
         var activeWrites: Set<UInt64> = []
+    }
+
+    private struct ReadConflict {
+        var knownVisibility: LocationVisibility?
+        var equalVersionConflict: Bool
     }
 
     // The revision is observable so an open detail screen also sees a PATCH
@@ -70,6 +76,8 @@ final class LocationRepository {
     private var visibilityRevision: UInt64 = 0
     @ObservationIgnored private var visibilityEpoch = UUID()
     @ObservationIgnored private var visibilityStates: [VisibilityIdentity: VisibilityState] = [:]
+    @ObservationIgnored private var insertionRevisions: [VisibilityIdentity: UInt64] = [:]
+    @ObservationIgnored private var deletionRevisions: [VisibilityIdentity: UInt64] = [:]
 
     init(locationService: LocationService? = nil) {
         // Construct inside MainActor init body to satisfy Swift 6 isolation.
@@ -127,7 +135,24 @@ final class LocationRepository {
 
     /// Add a newly created location to the store without refetching.
     func addLocation(_ location: Location) {
-        locations.insert(location, at: 0)
+        var inserted = location
+        let snapshot = visibilitySnapshot()
+        let resolved = resolveVisibility(
+            location.visibility, version: location.visibilityVersion,
+            for: location, since: snapshot, isList: true
+        )
+        inserted.visibility = resolved.visibility
+        inserted.visibilityVersion = resolved.version
+        visibilityRevision &+= 1
+        let identity = stateKey(for: location)
+            ?? VisibilityIdentity(locationID: location.id, userSaveID: location.userSaveId)
+        var state = visibilityStates[identity]
+            ?? VisibilityState(revision: 0, visibility: resolved.visibility, version: resolved.version)
+        if !state.isUnconfirmed { state.revision = visibilityRevision }
+        visibilityStates[identity] = state
+        let insertionIdentity = VisibilityIdentity(locationID: location.id, userSaveID: location.userSaveId)
+        insertionRevisions[insertionIdentity] = visibilityRevision
+        locations.insert(inserted, at: 0)
         #if DEBUG
         if config.enableDebugLogging {
             dlog("LocationRepository", "Location added")
@@ -139,10 +164,19 @@ final class LocationRepository {
     func replaceLocations(_ newLocations: [Location]) {
         locations = newLocations
     }
+}
 
+extension LocationRepository {
     /// Delete a location from the server and remove from local store.
     @discardableResult
     func deleteLocation(_ location: Location) async -> Bool {
+        await deleteLocation(location) { [locationService] saveID in
+            try await locationService.deleteLocation(userSaveId: saveID)
+        }
+    }
+
+    @discardableResult
+    func deleteLocation(_ location: Location, delete: (Int) async throws -> Void) async -> Bool {
         guard let userSaveId = location.userSaveId else {
             errorMessage = "Cannot delete location: missing identifier"
             return false
@@ -150,9 +184,13 @@ final class LocationRepository {
 
         let snapshot = visibilitySnapshot()
         do {
-            try await locationService.deleteLocation(userSaveId: userSaveId)
+            try await delete(userSaveId)
             guard isCurrentVisibilitySnapshot(snapshot) else { return false }
-            locations.removeAll { $0.id == location.id }
+            let identity = VisibilityIdentity(locationID: location.id, userSaveID: userSaveId)
+            visibilityRevision &+= 1
+            deletionRevisions[identity] = visibilityRevision
+            locations.removeAll { $0.id == location.id && $0.userSaveId == userSaveId }
+            insertionRevisions.removeValue(forKey: identity)
             return true
         } catch {
             guard isCurrentVisibilitySnapshot(snapshot) else { return false }
@@ -252,12 +290,15 @@ final class LocationRepository {
     /// Remove a location from the store (local only).
     func removeLocation(id: Int) {
         locations.removeAll { $0.id == id }
+        insertionRevisions = insertionRevisions.filter { $0.key.locationID != id }
     }
 
     /// Clear all data (for logout).
     func clear() {
         visibilityEpoch = UUID()
         visibilityStates.removeAll()
+        insertionRevisions.removeAll()
+        deletionRevisions.removeAll()
         visibilityRevision &+= 1
         locations = []
         isLoading = false
@@ -323,7 +364,7 @@ final class LocationRepository {
            let expectedVersion = update.expectedVersion,
            expectedVersion >= 0, expectedVersion < Int32.max,
            result.visibilityVersion == expectedVersion + 1,
-           expectedVersion + 1 >= (state.version ?? 0),
+           state.version.map({ expectedVersion + 1 >= $0 }) ?? true,
            result.confirmedVisibility == update.requested {
             if identity.userSaveID == nil {
                 let identified = VisibilityIdentity(
@@ -340,6 +381,7 @@ final class LocationRepository {
             state.visibility = result.visibility
             state.version = result.visibilityVersion
             state.isUnconfirmed = false
+            state.readConflict = nil
             visibilityStates[identity] = state
             visibilityRevision = state.revision
         } else {
@@ -353,17 +395,28 @@ final class LocationRepository {
     /// Apply a list response without letting an older read undo newer visibility.
     func applyRefreshedLocations(_ refreshed: [Location], since snapshot: VisibilitySnapshot) {
         guard snapshot.epoch == visibilityEpoch else { return }
-        var merged = refreshed
+        var insertedIdentities = Set<VisibilityIdentity>()
+        let insertedDuringRead = storedLocations.filter {
+            let identity = VisibilityIdentity(locationID: $0.id, userSaveID: $0.userSaveId)
+            guard (insertionRevisions[identity] ?? 0) > snapshot.revision else { return false }
+            return insertedIdentities.insert(identity).inserted
+        }
+        // Skip deleted and newly inserted saves before reconciling stale visibility.
+        var merged = refreshed.filter {
+            let identity = VisibilityIdentity(locationID: $0.id, userSaveID: $0.userSaveId)
+            return (deletionRevisions[identity] ?? 0) <= snapshot.revision
+                && !insertedIdentities.contains(identity)
+        }
         for index in merged.indices {
             let location = merged[index]
             let resolved = resolveVisibility(
                 location.visibility, version: location.visibilityVersion,
-                for: location, since: snapshot
+                for: location, since: snapshot, isList: true
             )
             merged[index].visibility = resolved.visibility
             merged[index].visibilityVersion = resolved.version
         }
-        locations = merged
+        locations = insertedDuringRead + merged
     }
 
     /// Apply the photo fetch, retaining cached save fields and reconciled visibility.
@@ -406,7 +459,9 @@ final class LocationRepository {
         since snapshot: VisibilitySnapshot
     ) -> LocationVisibility? {
         guard snapshot.epoch == visibilityEpoch else { return nil }
-        let resolved = resolveVisibility(visibility, version: version, for: location, since: snapshot)
+        let resolved = resolveVisibility(
+            visibility, version: version, for: location, since: snapshot, isDetail: true
+        )
         if let identity = stateKey(for: location),
            let index = matchingIndex(for: identity),
            storedLocations[index].visibility != resolved.visibility
@@ -503,6 +558,7 @@ final class LocationRepository {
         state.revision = revision
         state.visibility = nil
         state.isUnconfirmed = true
+        state.readConflict = nil
         visibilityStates[identity] = state
         visibilityRevision = revision
 
@@ -518,22 +574,42 @@ final class LocationRepository {
         _ incoming: LocationVisibility?,
         version: Int?,
         for location: Location,
-        since snapshot: VisibilitySnapshot
+        since snapshot: VisibilitySnapshot,
+        isList: Bool = false,
+        isDetail: Bool = false
     ) -> (visibility: LocationVisibility?, version: Int?) {
         guard let identity = stateKey(for: location) else { return (nil, nil) }
         let cached = matchingIndex(for: identity).map { storedLocations[$0] } ?? location
         var state = visibilityStates[identity]
             ?? VisibilityState(revision: 0, visibility: cached.visibility, version: cached.visibilityVersion)
         if state.isUnconfirmed {
-            if let version, version >= 0, version > (state.version ?? -1) {
-                state.version = version
-                visibilityStates[identity] = state
-                visibilityRevision &+= 1
-            }
+            guard state.revision <= snapshot.revision else { return (nil, state.version) }
+            return resolveUnconfirmedVisibility(
+                incoming, version: version, identity: identity, state: state,
+                canConfirmFromDetail: isDetail && location.userSaveId != nil
+                    && identity.userSaveID == location.userSaveId
+                    && (cached.userSaveId == nil || cached.userSaveId == location.userSaveId)
+            )
+        }
+        if state.revision > snapshot.revision {
+            return (state.visibility, state.version)
+        }
+        if isList, state.visibility != incoming,
+           version == nil || state.version == nil || version == state.version {
+            let conflict = ReadConflict(
+                knownVisibility: state.visibility,
+                equalVersionConflict: version != nil && version == state.version
+            )
+            state.revision = visibilityRevision &+ 1
+            state.visibility = nil
+            state.isUnconfirmed = true
+            state.readConflict = conflict
+            visibilityStates[identity] = state
+            visibilityRevision = state.revision
             return (nil, state.version)
         }
         let hasOlderVersion = state.version.map { (version ?? -1) < $0 } ?? false
-        if state.revision > snapshot.revision || hasOlderVersion {
+        if hasOlderVersion {
             return (state.visibility, state.version)
         }
         if state.visibility != incoming || state.version != version {
@@ -544,6 +620,50 @@ final class LocationRepository {
             visibilityRevision = state.revision
         }
         return (incoming, version)
+    }
+
+    private func resolveUnconfirmedVisibility(
+        _ incoming: LocationVisibility?,
+        version: Int?,
+        identity: VisibilityIdentity,
+        state initialState: VisibilityState,
+        canConfirmFromDetail: Bool
+    ) -> (visibility: LocationVisibility?, version: Int?) {
+        var state = initialState
+        if var conflict = state.readConflict, let version, version >= 0 {
+            guard let knownVersion = state.version else { return (nil, nil) }
+            let canResolveEqual = !conflict.equalVersionConflict && conflict.knownVisibility == incoming
+            let ordered = version > knownVersion || (version == knownVersion && canResolveEqual)
+            if canConfirmFromDetail, incoming?.isConfirmed == true, ordered {
+                state.revision = visibilityRevision &+ 1
+                state.visibility = incoming
+                state.version = version
+                state.isUnconfirmed = false
+                state.readConflict = nil
+                visibilityStates[identity] = state
+                visibilityRevision = state.revision
+                return (incoming, version)
+            }
+            if version > knownVersion {
+                state.version = version
+                conflict.knownVisibility = incoming
+                conflict.equalVersionConflict = false
+            } else if version == state.version, incoming != conflict.knownVisibility {
+                conflict.equalVersionConflict = true
+            } else {
+                return (nil, state.version)
+            }
+            state.revision = visibilityRevision &+ 1
+            state.readConflict = conflict
+            visibilityStates[identity] = state
+            visibilityRevision = state.revision
+        } else if state.readConflict == nil, let version, version >= 0,
+                  state.version.map({ version > $0 }) ?? true {
+            state.version = version
+            visibilityStates[identity] = state
+            visibilityRevision &+= 1
+        }
+        return (nil, state.version)
     }
 
     private func cachedSaveID(for locationID: Int) -> Int? {
