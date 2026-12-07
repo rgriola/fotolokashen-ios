@@ -582,7 +582,8 @@ extension Phase2VisibilityUncertaintyTests {
         repository.replaceLocations([target])
         let before = repository.locations
         let snapshot = repository.visibilitySnapshot()
-        let refreshed = cachedLocation(id: 101, saveID: 201, visibility: .private)
+        var refreshed = cachedLocation(id: 101, saveID: 201, visibility: .private)
+        refreshed.visibilityVersion = 1
 
         await confirmation("Saved-location list changed", expectedCount: 1) { confirmed in
             withObservationTracking {
@@ -597,6 +598,38 @@ extension Phase2VisibilityUncertaintyTests {
         #expect(before == repository.locations) // Location equality compares IDs only.
         #expect(before.first?.confirmedVisibility == .public)
         #expect(current.confirmedVisibility == .private)
+    }
+
+    @Test("A same-ID newer list refresh confirms Public without a detail fetch")
+    @MainActor
+    func sameIDListRefreshConfirmsPublic() async throws {
+        let target = cachedLocation(id: 101, saveID: 201, visibility: .private)
+        let repository = LocationRepository()
+        repository.replaceLocations([target])
+        let before = repository.locations
+        let initial = try #require(before.first)
+        try #require(initial.confirmedVisibility == .private)
+        try #require(initial.visibilityVersion == 0)
+        let snapshot = repository.visibilitySnapshot()
+        var refreshed = cachedLocation(id: 101, saveID: 201, visibility: .public)
+        refreshed.visibilityVersion = 1
+
+        await confirmation("Saved-location list changed", expectedCount: 1) { confirmed in
+            withObservationTracking {
+                _ = repository.locations
+            } onChange: {
+                confirmed()
+            }
+            repository.applyRefreshedLocations([refreshed], since: snapshot)
+        }
+
+        try #require(repository.locations.count == 1)
+        let current = try #require(repository.locations.first)
+        #expect(before == repository.locations) // Location equality compares IDs only.
+        #expect(current.id == initial.id)
+        #expect(current.userSaveId == initial.userSaveId)
+        #expect(current.confirmedVisibility == .public)
+        #expect(current.visibilityVersion == 1)
     }
 
     @Test("An unconfirmed edit keeps owner details unknown without refetching", arguments: [false, true])
@@ -754,6 +787,16 @@ extension Phase2VisibilityUncertaintyTests {
         return try JSONDecoder().decode(Location.self, from: Data(json.utf8))
     }
 
+    func detailResponse(
+        for location: Location, visibility: LocationVisibility, version: Int?, saveID: Int = 201
+    ) -> UserSaveWithLocation {
+        UserSaveWithLocation(
+            id: saveID, userId: 301, locationId: location.id, location: location,
+            savedAt: nil, color: nil, isFavorite: nil, personalRating: nil, caption: nil,
+            tags: nil, visibility: visibility, visibilityVersion: version
+        )
+    }
+
     // The per-save field must override even a nested, previously private location.
     // An empty fragment means the field is omitted; "null" is explicit JSON null.
     private func updatedLocation(returnedVisibilityJSON: String) throws -> Location {
@@ -780,7 +823,7 @@ extension Phase2VisibilityUncertaintyTests {
         return try JSONDecoder().decode(UpdateLocationResponse.self, from: Data(json.utf8)).unwrappedLocation
     }
 
-    private func cachedLocation(id: Int, saveID: Int, visibility: LocationVisibility) -> Location {
+    func cachedLocation(id: Int, saveID: Int, visibility: LocationVisibility) -> Location {
         Location(
             id: id,
             name: "Cached location \(id)",
