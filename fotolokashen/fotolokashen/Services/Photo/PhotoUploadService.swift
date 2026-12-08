@@ -285,10 +285,13 @@ final class PhotoUploadService: PhotoUploadServicing {
                     throw PhotoUploadError.serverError(errorResponse.error)
                 }
             }
-            throw PhotoUploadError.serverError("Bad request")
+            throw PhotoUploadError.serverError("Bad request (\(httpResponse.statusCode))")
             
         case 401:
             throw PhotoUploadError.unauthorized
+
+        case 413:
+            throw PhotoUploadError.fileTooLarge("Try a smaller photo.")
 
         case 429:
             throw APIError.rateLimited(
@@ -298,6 +301,9 @@ final class PhotoUploadService: PhotoUploadServicing {
             )
             
         default:
+            if let errorResponse = try? JSONDecoder().decode(UploadErrorResponse.self, from: responseData) {
+                throw PhotoUploadError.serverError(errorResponse.error)
+            }
             throw PhotoUploadError.serverError("Server error (\(httpResponse.statusCode))")
         }
     }
