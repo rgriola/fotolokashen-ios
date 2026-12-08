@@ -216,8 +216,9 @@ final class CreateLocationViewModel {
 
         guard let location = photoLocation else { return }
 
-        let firstPhoto = photoViewModel.photos.first?.originalImage
-        let firstPhotoExif = photoViewModel.photos.first?.exifMetadata
+        let photos = photoViewModel.photos
+        let firstPhoto = photos.first?.originalImage
+        let firstPhotoExif = photos.first?.exifMetadata
 
         // Fall back to a coordinate-only "address" if reverse-geocoding failed.
         let geocodedAddress: GeocodedAddress
@@ -254,8 +255,8 @@ final class CreateLocationViewModel {
             )
 
             // Step 2: Upload remaining photos (2..N) using the pipeline VM's progress state.
-            if photoViewModel.photos.count > 1 {
-                let remainingPhotos = Array(photoViewModel.photos.dropFirst())
+            if photos.count > 1 {
+                let remainingPhotos = Array(photos.dropFirst())
                 _ = await uploadRemainingPhotos(
                     remainingPhotos,
                     locationId: createdLoc.id,

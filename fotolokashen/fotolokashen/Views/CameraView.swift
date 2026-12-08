@@ -41,6 +41,7 @@ struct CameraView: View {
 
     // Photo Library picker
     @State private var showLibraryPicker = false
+    @State private var isCaptureInFlight = false
 
     // Library-from-Camera transition overlay (B2)
     @State private var isTransitioningToForm = false
@@ -166,6 +167,7 @@ struct CameraView: View {
                         .accessibilityShowsLargeContentViewer {
                             Text("Done (\(session.sessionCaptures.count))")
                         }
+                        .disabled(isCaptureInFlight || session.isWritingToDisk)
                     }
                     Spacer()
                 }
@@ -269,18 +271,29 @@ struct CameraView: View {
                             .accessibilityShowsLargeContentViewer {
                                 Label("Take photo", systemImage: AppIcons.cameraFill)
                             }
-                            .disabled(session.isCaptureDisabled)
-                            .opacity(session.isWritingToDisk ? 0.6 : 1.0)
+                            .disabled(session.isCaptureDisabled || isCaptureInFlight)
+                            .opacity(session.isWritingToDisk || isCaptureInFlight ? 0.6 : 1.0)
 
                             // Photo count badge
                             if !session.sessionCaptures.isEmpty {
-                                Text("\(session.sessionCaptures.count)")
+                                let isAtLimit = session.sessionCaptures.count >= Self.maxSessionPhotos
+                                Text(isAtLimit
+                                     ? "\(session.sessionCaptures.count)/\(Self.maxSessionPhotos)"
+                                     : "\(session.sessionCaptures.count)")
                                     .font(.caption.bold())
                                     .dynamicTypeSize(...CameraHUD.maxDynamicTypeSize)
                                     .foregroundStyle(Color.white)
-                                    .frame(minWidth: countBadgeSize, minHeight: countBadgeSize)
-                                    .background(Color.brand)
-                                    .clipShape(Circle())
+                                    .frame(
+                                        minWidth: isAtLimit ? countBadgeSize * 2 : countBadgeSize,
+                                        minHeight: countBadgeSize
+                                    )
+                                    .background {
+                                        if isAtLimit {
+                                            Capsule().fill(Color.brand)
+                                        } else {
+                                            Circle().fill(Color.brand)
+                                        }
+                                    }
                                     .offset(x: 6, y: -4)
                                     .accessibilityHidden(true)
                             }
@@ -308,7 +321,7 @@ struct CameraView: View {
             Text(errorMessage)
         }
         .sheet(isPresented: $showLibraryPicker) {
-            PhotoPickerView(selectionLimit: 20) { [self] photos in
+            PhotoPickerView(selectionLimit: ConfigLoader.maxPhotosPerLocation) { [self] photos in
                 guard !photos.isEmpty else { return }
                 withAnimation(.easeIn(duration: 0.4), completionCriteria: .logicallyComplete) {
                     isTransitioningToForm = true
@@ -334,6 +347,7 @@ struct CameraView: View {
                     rawData: cameraService.capturedPhotoData,
                     location: locationManager.location
                 )
+                isCaptureInFlight = false
                 // Clear so cameraService is ready for the next shot.
                 cameraService.capturedImage = nil
                 cameraService.capturedPhotoData = nil
@@ -341,6 +355,7 @@ struct CameraView: View {
         }
         .onChange(of: cameraService.errorMessage) { _, newValue in
             if let error = newValue {
+                isCaptureInFlight = false
                 errorMessage = error
                 showingError = true
             }
@@ -360,8 +375,7 @@ struct CameraView: View {
 
     private var captureCountAccessibilityValue: String {
         let count = session.sessionCaptures.count
-        guard count > 0 else { return "" }
-        return count == 1 ? "1 photo" : "\(count) photos"
+        return "\(count) of \(Self.maxSessionPhotos) photos"
     }
 
     private var countBadgeSize: CGFloat {
@@ -523,11 +537,15 @@ struct CameraView: View {
     }
 
     private func capturePhoto() {
+        guard !session.isCaptureDisabled, !isCaptureInFlight else { return }
+        isCaptureInFlight = true
+        cameraService.errorMessage = nil
         cameraService.capturePhoto()
     }
 
     /// Finish the session — hand captures to callback and dismiss.
     private func finishSession() {
+        guard !isCaptureInFlight, !session.isWritingToDisk else { return }
         guard !session.sessionCaptures.isEmpty else {
             dismiss()
             return

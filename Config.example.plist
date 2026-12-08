@@ -30,8 +30,6 @@
     <!-- Image Compression Settings -->
     <key>imageCompression</key>
     <dict>
-        <key>maxPhotosPerLocation</key>
-        <integer>20</integer>
         <key>uploadTargetBytes</key>
         <integer>1500000</integer>
         <key>compressionQualityStart</key>

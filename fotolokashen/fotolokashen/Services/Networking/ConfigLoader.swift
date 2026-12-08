@@ -118,9 +118,8 @@ nonisolated final class ConfigLoader: @unchecked Sendable {
         CGFloat(getCompressionValue(forKey: "compressionMaxDimension") ?? 3000)
     }
     
-    var maxPhotosPerLocation: Int {
-        getCompressionValue(forKey: "maxPhotosPerLocation") ?? 20
-    }
+    /// Application-wide limit; not configurable by a local plist.
+    static let maxPhotosPerLocation = 25
     
     /// Get image compression configuration
     var imageCompressionConfig: ImageCompressor.Config {

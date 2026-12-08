@@ -4,8 +4,6 @@ import SwiftUI
 
 /// ViewModel managing the photo pipeline: picking, compression, EXIF extraction, and upload.
 /// Shared between CreateLocationView and any future view that needs photo selection + upload.
-///
-/// Reusable across apps — replace `ConfigLoader.shared.maxPhotosPerLocation` with your own limit.
 @Observable
 @MainActor
 final class PhotoPickerViewModel {
@@ -32,7 +30,7 @@ final class PhotoPickerViewModel {
     // MARK: - Init
 
     init(maxPhotos: Int? = nil) {
-        self.maxPhotos = maxPhotos ?? ConfigLoader.shared.maxPhotosPerLocation
+        self.maxPhotos = max(0, min(maxPhotos ?? ConfigLoader.maxPhotosPerLocation, ConfigLoader.maxPhotosPerLocation))
     }
 
     deinit {
