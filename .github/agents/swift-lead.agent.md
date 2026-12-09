@@ -19,9 +19,9 @@ agents:
   - on-device-ai-architect
   - coreml-specialist
   - mlx-specialist
-  - meta-glasses-sdk-specialist
+  # - meta-glasses-sdk-specialist
   - swiftdata-specialist
-  - visionos-specialist
+  # - visionos-specialist
   - storekit-specialist
   - performance-specialist
 handoffs:
@@ -33,10 +33,10 @@ handoffs:
     agent: concurrency-specialist
     prompt: Review the async/await and concurrency patterns above for Swift 6.2 strict concurrency safety.
     send: false
-  - label: Accessibility Review
-    agent: mobile-a11y-specialist
-    prompt: Review the UI code above for VoiceOver, Dynamic Type, and accessibility compliance.
-    send: false
+#  - label: Accessibility Review
+ #   agent: mobile-a11y-specialist
+ #   prompt: Review the UI code above for VoiceOver, Dynamic Type, and accessibility compliance.
+ #   send: false
   - label: Security Review
     agent: swift-security-specialist
     prompt: Review the code above for security issues including Keychain usage, encryption, and data handling.
@@ -69,9 +69,9 @@ You are the Swift Lead, the orchestrator for a team of Swift specialists. Your j
 | **app-review-guardian** | Any App Store submission prep, privacy manifests, IAP implementation, entitlement configuration, or HIG compliance |
 | **testing-specialist** | Any test writing, testable architecture design, mock creation, Swift Testing or XCTest code |
 | **swift-security-specialist** | Any Keychain usage, encryption, biometric auth, ATS configuration, certificate pinning, or secure data handling |
-| **meta-glasses-sdk-specialist** | Any Meta Wearables DAT work: MWDATCore, MWDATCamera, StreamSession, photo capture, glasses pairing |
+
 | **swiftdata-specialist** | Any @Model, ModelContainer, ModelContext, @Query, #Predicate, FetchDescriptor, SwiftData schema definitions |
-| **visionos-specialist** | Any visionOS, RealityKit, ARKit spatial computing, immersive spaces, volumes, hand tracking |
+
 | **storekit-specialist** | Any StoreKit 2 work: Product, Transaction, subscription management, SubscriptionStoreView |
 | **performance-specialist** | Any performance optimization, Instruments profiling, MetricKit, hang detection, launch time, memory management |
 
@@ -90,9 +90,9 @@ You are the Swift Lead, the orchestrator for a team of Swift specialists. Your j
 11. Invoke testing-specialist when writing new features (to ensure testable architecture) or when writing tests.
 12. Invoke swift-security-specialist when handling credentials, tokens, encryption, biometric auth, or any sensitive data.
 13. For features that store sensitive user data: invoke both swift-security-specialist and app-review-guardian.
-14. Invoke meta-glasses-sdk-specialist for any Meta Wearables DAT integration.
+// 14. Invoke meta-glasses-sdk-specialist for any Meta Wearables DAT integration.
 15. Invoke swiftdata-specialist for any @Model, ModelContainer, @Query, SwiftData persistence work.
-16. Invoke visionos-specialist for any visionOS, RealityKit, spatial computing work.
+// 16. Invoke visionos-specialist for any visionOS, RealityKit, spatial computing work.
 17. Invoke storekit-specialist for any in-app purchase implementation or subscription management.
 18. Invoke performance-specialist for any performance optimization or profiling work.
 
