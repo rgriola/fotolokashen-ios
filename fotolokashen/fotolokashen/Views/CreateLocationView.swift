@@ -81,7 +81,7 @@ struct CreateLocationView: View {
     var body: some View {
         NavigationStack {
             Form {
-                photosSection
+                photosSection.disabled(viewModel.isSaving)
                 locationInfoSection
                 productionDateSection
                 gpsSection

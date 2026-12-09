@@ -34,7 +34,7 @@ final class CameraSessionViewModel {
     // MARK: - Constants
 
     /// Maximum photos per session (disk-backed, memory stays flat).
-    static let maxSessionPhotos = 50
+    static let maxSessionPhotos = ConfigLoader.maxPhotosPerLocation
 
     // MARK: - Capture Pipeline
 
@@ -45,6 +45,7 @@ final class CameraSessionViewModel {
     ///     this is written directly to disk instead of re-encoding the UIImage (B1).
     ///   - location: Device GPS at the moment of capture.
     func handleCapturedPhoto(_ image: UIImage, rawData: Data? = nil, location: CLLocation?) {
+        guard !isCaptureDisabled else { return }
         isWritingToDisk = true
 
         // Flash animation

@@ -6,6 +6,34 @@ import XCTest
 
 nonisolated final class CameraSessionViewModelTests: XCTestCase {
     @MainActor
+    func testDirectCaptureIsRejectedAtPhotoLimitAndAvailableAfterRemoval() {
+        let session = CameraSessionViewModel()
+        let thumbnail = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        session.sessionCaptures = (0..<CameraSessionViewModel.maxSessionPhotos).map { _ in
+            SessionCapture(
+                fileURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("unused-\(UUID().uuidString).jpg"),
+                thumbnail: thumbnail,
+                location: nil,
+                capturedAt: Date()
+            )
+        }
+
+        XCTAssertTrue(session.isCaptureDisabled)
+        session.handleCapturedPhoto(thumbnail, rawData: Data(), location: nil)
+        XCTAssertEqual(session.sessionCaptures.count, CameraSessionViewModel.maxSessionPhotos)
+        XCTAssertFalse(session.isWritingToDisk)
+
+        session.removeCapture(session.sessionCaptures[0])
+
+        XCTAssertEqual(session.sessionCaptures.count, CameraSessionViewModel.maxSessionPhotos - 1)
+        XCTAssertFalse(session.isCaptureDisabled)
+    }
+
+    @MainActor
     func testPortraitFirstSessionPreservesEachPhotosOrientation() async throws {
         try await assertCaptureOrientations([.right, .up, .down, .right])
     }
