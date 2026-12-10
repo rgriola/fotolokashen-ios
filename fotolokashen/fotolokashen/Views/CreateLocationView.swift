@@ -244,12 +244,15 @@ struct CreateLocationView: View {
                 DatePicker(
                     "Date",
                     selection: Binding(
-                        get: { viewModel.productionDate ?? Date() },
+                        get: { viewModel.productionDate ?? ProductionDate.today() },
                         set: { viewModel.productionDate = $0 }
                     ),
                     displayedComponents: [.date]
                 )
                 .datePickerStyle(.compact)
+                .accessibilityLabel("Production Date")
+                .environment(\.calendar, ProfileDate.calendar)
+                .environment(\.timeZone, ProfileDate.timeZone)
             }
         }
     }

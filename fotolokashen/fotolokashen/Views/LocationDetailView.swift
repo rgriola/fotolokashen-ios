@@ -454,6 +454,7 @@ struct LocationDetailView: View {
         Group {
             if let date = currentLocation.productionDate {
                 DetailRow(label: "Production Date", value: formatProductionDate(date))
+                    .accessibilityElement(children: .combine)
             }
             if let details = currentLocation.details, !details.isEmpty {
                 DetailRow(label: "Location Details", value: details)
@@ -581,10 +582,7 @@ struct LocationDetailView: View {
     }
 
     private func formatProductionDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .long
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        return formatter.string(from: date)
+        ProfileDate.spokenDate(date)
     }
 
     /// Formats street line: "30 Hudson Yards"

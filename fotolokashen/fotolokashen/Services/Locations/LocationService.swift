@@ -61,13 +61,7 @@ final class LocationService {
             Log.debug("Creating location", logger: Log.locations)
             #endif
 
-            // Convert production date to ISO string if provided
-            var productionDateString: String?
-            if let date = productionDate {
-                let formatter = ISO8601DateFormatter()
-                formatter.formatOptions = [.withFullDate]  // YYYY-MM-DD only
-                productionDateString = formatter.string(from: date)
-            }
+            let productionDateString = productionDate.map(ProductionDate.canonical)
             
             // Step 1: Create location with full address data
             let createRequest = CreateLocationRequest(

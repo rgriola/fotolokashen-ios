@@ -234,6 +234,9 @@ struct EditLocationView: View {
                     displayedComponents: [.date]
                 )
                 .datePickerStyle(.compact)
+                .accessibilityLabel("Production Date")
+                .environment(\.calendar, ProfileDate.calendar)
+                .environment(\.timeZone, ProfileDate.timeZone)
             }
         } header: {
             Label("Production Date", systemImage: AppIcons.calendar)
