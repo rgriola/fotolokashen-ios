@@ -46,7 +46,7 @@ final class EditLocationViewModel {
     // MARK: - Form State (Production Date)
 
     var hasProductionDate: Bool = false
-    var productionDate: Date = Date()
+    var productionDate: Date = ProductionDate.today()
 
     // MARK: - Form State (UserSave fields)
 
@@ -209,21 +209,16 @@ final class EditLocationViewModel {
         if caption.count > Self.textLimit200 { caption = String(caption.prefix(Self.textLimit200)) }
     }
 
-    /// Build a PATCH body without changing an untouched visibility.
+    /// Build a PATCH body without changing an untouched visibility or production day.
     func makeUpdateRequest() -> UpdateLocationRequest {
-        // Build production date string (ISO 8601 full-date)
-        var productionDateString: String?
-        if hasProductionDate {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withFullDate]
-            productionDateString = formatter.string(from: productionDate)
-        }
+        let originalDay = location.productionDate.map(ProductionDate.canonical)
+        let selectedDay = hasProductionDate ? ProductionDate.canonical(productionDate) : nil
 
-        return UpdateLocationRequest(
+        var request = UpdateLocationRequest(
             name: locationName,
             notes: notes.isEmpty ? nil : notes,
             type: locationType,
-            productionDate: productionDateString,
+            productionDate: selectedDay != originalDay ? selectedDay : nil,
             productionNotes: productionNotes.isEmpty ? nil : productionNotes,
             entryPoint: entryPoint.isEmpty ? nil : entryPoint,
             parking: parking.isEmpty ? nil : parking,
@@ -239,6 +234,10 @@ final class EditLocationViewModel {
             expectedVisibilityVersion: visibilityWasEdited ? location.visibilityVersion : nil,
             expectedUserSaveId: visibilityWasEdited ? location.userSaveId : nil
         )
+        if originalDay != nil && selectedDay == nil {
+            request.clearProductionDate()
+        }
+        return request
     }
 
     // MARK: - Save

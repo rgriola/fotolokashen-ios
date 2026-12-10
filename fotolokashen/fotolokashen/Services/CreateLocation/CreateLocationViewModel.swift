@@ -105,7 +105,7 @@ final class CreateLocationViewModel {
         if !newValue {
             productionDate = nil
         } else if productionDate == nil {
-            productionDate = Date()
+            productionDate = ProductionDate.today()
         }
     }
 
@@ -251,7 +251,7 @@ final class CreateLocationViewModel {
                 photoLocation: location,
                 photoExif: firstPhotoExif,
                 details: details,
-                productionDate: productionDate
+                productionDate: hasProductionDate ? productionDate : nil
             )
 
             // Step 2: Upload remaining photos (2..N) using the pipeline VM's progress state.

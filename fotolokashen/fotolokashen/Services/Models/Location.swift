@@ -1,6 +1,68 @@
 import CoreLocation
 import Foundation
 
+/// Production dates represent Gregorian calendar days in UTC, not local instants.
+nonisolated enum ProductionDate {
+    /// The local Gregorian day, represented at midnight in the profile's UTC calendar.
+    static func today(now: Date = Date(), timeZone: TimeZone = .current) -> Date {
+        var localCalendar = Calendar(identifier: .gregorian)
+        localCalendar.timeZone = timeZone
+        let components = localCalendar.dateComponents([.year, .month, .day], from: now)
+        return ProfileDate.calendar.date(from: components) ?? now
+    }
+
+    static func parse(_ value: String) -> Date? {
+        ProfileDate.birthday(from: value)
+    }
+
+    static func canonical(_ date: Date) -> String {
+        ProfileDate.canonical(date)
+    }
+}
+
+/// Codable storage keeps Location's public Date API independent of decoder strategies.
+nonisolated struct LocationProductionDate: Codable {
+    let value: Date?
+
+    init(_ value: Date?) {
+        self.value = value
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            value = nil
+        } else {
+            let string = try container.decode(String.self)
+            guard let date = ProductionDate.parse(string) else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid production date")
+            }
+            value = date
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        if let value {
+            try container.encode(ProductionDate.canonical(value))
+        } else {
+            try container.encodeNil()
+        }
+    }
+}
+
+extension KeyedDecodingContainer {
+    nonisolated func decode(_ type: LocationProductionDate.Type, forKey key: Key) throws -> LocationProductionDate {
+        try decodeIfPresent(type, forKey: key) ?? LocationProductionDate(nil)
+    }
+}
+
+extension KeyedEncodingContainer {
+    nonisolated mutating func encode(_ value: LocationProductionDate, forKey key: Key) throws {
+        try encodeIfPresent(value.value.map(ProductionDate.canonical), forKey: key)
+    }
+}
+
 /// Visibility of an individual save. Unknown or malformed values fail closed
 /// without claiming that the server confirmed the private setting.
 nonisolated struct LocationVisibility: Hashable, Codable, CaseIterable, Sendable {
@@ -69,7 +131,8 @@ nonisolated struct Location: Codable, Identifiable {
     let type: String?
     let notes: String?
     let rating: Double?
-    let productionDate: Date?  // Production/filming date (optional)
+    private let productionDateValue: LocationProductionDate
+    var productionDate: Date? { productionDateValue.value }
     let createdAt: String
     let photos: [LocationPhoto]?
 
@@ -129,6 +192,15 @@ nonisolated struct Location: Codable, Identifiable {
     }
     let creator: Creator?
 
+    private enum CodingKeys: String, CodingKey {
+        case bestTimeOfDay, contactPerson, contactPhone, operatingHours, permitCost, permitRequired, restrictions
+        case id, placeId, name, address, lat, lng, type, notes, rating
+        case productionDateValue = "productionDate"
+        case createdAt, photos, productionNotes, entryPoint, parking, access, indoorOutdoor, isPermanent, details
+        case street, number, city, state, zipcode, userSaveId, color, isFavorite, personalRating, caption, tags
+        case visibility, visibilityVersion, groupId, creator
+    }
+
     /// Convenience initializer for creating locations with latitude/longitude
     init(
         id: Int,
@@ -175,7 +247,7 @@ nonisolated struct Location: Codable, Identifiable {
         self.photos = nil
         self.notes = nil
         self.rating = nil
-        self.productionDate = productionDate
+        self.productionDateValue = LocationProductionDate(productionDate)
         self.userSaveId = userSaveId
         self.productionNotes = productionNotes
         self.entryPoint = entryPoint
@@ -520,7 +592,9 @@ nonisolated struct UpdateLocationRequest: Codable {
     var notes: String?
     var rating: Double?
     var type: String?
-    var productionDate: String?  // ISO date string (YYYY-MM-DD), null to remove
+    var productionDate: String? {  // YYYY-MM-DD; nil normally omits
+        didSet { shouldClearProductionDate = false }
+    }
     var productionNotes: String?
     var entryPoint: String?
     var parking: String?
@@ -542,6 +616,86 @@ nonisolated struct UpdateLocationRequest: Codable {
     var visibility: LocationVisibility?
     var expectedVisibilityVersion: Int?
     var expectedUserSaveId: Int?
+
+    var shouldClearProductionDate = false
+
+    mutating func clearProductionDate() {
+        productionDate = nil
+        shouldClearProductionDate = true
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name, notes, rating, type, productionDate, productionNotes, entryPoint, parking, access
+        case indoorOutdoor, isPermanent, details, street, number, city, state, zipcode, tags
+        case isFavorite, personalRating, color, visibility, expectedVisibilityVersion, expectedUserSaveId
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(name, forKey: .name)
+        try container.encodeIfPresent(notes, forKey: .notes)
+        try container.encodeIfPresent(rating, forKey: .rating)
+        try container.encodeIfPresent(type, forKey: .type)
+        if shouldClearProductionDate {
+            try container.encodeNil(forKey: .productionDate)
+        } else {
+            try container.encodeIfPresent(productionDate, forKey: .productionDate)
+        }
+        try container.encodeIfPresent(productionNotes, forKey: .productionNotes)
+        try container.encodeIfPresent(entryPoint, forKey: .entryPoint)
+        try container.encodeIfPresent(parking, forKey: .parking)
+        try container.encodeIfPresent(access, forKey: .access)
+        try container.encodeIfPresent(indoorOutdoor, forKey: .indoorOutdoor)
+        try container.encodeIfPresent(isPermanent, forKey: .isPermanent)
+        try container.encodeIfPresent(details, forKey: .details)
+        try container.encodeIfPresent(street, forKey: .street)
+        try container.encodeIfPresent(number, forKey: .number)
+        try container.encodeIfPresent(city, forKey: .city)
+        try container.encodeIfPresent(state, forKey: .state)
+        try container.encodeIfPresent(zipcode, forKey: .zipcode)
+        try container.encodeIfPresent(tags, forKey: .tags)
+        try container.encodeIfPresent(isFavorite, forKey: .isFavorite)
+        try container.encodeIfPresent(personalRating, forKey: .personalRating)
+        try container.encodeIfPresent(color, forKey: .color)
+        try container.encodeIfPresent(visibility, forKey: .visibility)
+        try container.encodeIfPresent(expectedVisibilityVersion, forKey: .expectedVisibilityVersion)
+        try container.encodeIfPresent(expectedUserSaveId, forKey: .expectedUserSaveId)
+    }
+}
+
+extension UpdateLocationRequest {
+    nonisolated init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        name = try container.decodeIfPresent(String.self, forKey: .name)
+        notes = try container.decodeIfPresent(String.self, forKey: .notes)
+        rating = try container.decodeIfPresent(Double.self, forKey: .rating)
+        type = try container.decodeIfPresent(String.self, forKey: .type)
+        if container.contains(.productionDate), try container.decodeNil(forKey: .productionDate) {
+            clearProductionDate()
+        } else {
+            productionDate = try container.decodeIfPresent(String.self, forKey: .productionDate)
+        }
+        productionNotes = try container.decodeIfPresent(String.self, forKey: .productionNotes)
+        entryPoint = try container.decodeIfPresent(String.self, forKey: .entryPoint)
+        parking = try container.decodeIfPresent(String.self, forKey: .parking)
+        access = try container.decodeIfPresent(String.self, forKey: .access)
+        indoorOutdoor = try container.decodeIfPresent(String.self, forKey: .indoorOutdoor)
+        isPermanent = try container.decodeIfPresent(Bool.self, forKey: .isPermanent)
+        details = try container.decodeIfPresent(String.self, forKey: .details)
+        street = try container.decodeIfPresent(String.self, forKey: .street)
+        number = try container.decodeIfPresent(String.self, forKey: .number)
+        city = try container.decodeIfPresent(String.self, forKey: .city)
+        state = try container.decodeIfPresent(String.self, forKey: .state)
+        zipcode = try container.decodeIfPresent(String.self, forKey: .zipcode)
+        tags = try container.decodeIfPresent([String].self, forKey: .tags)
+        isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite)
+        personalRating = try container.decodeIfPresent(Double.self, forKey: .personalRating)
+        color = try container.decodeIfPresent(String.self, forKey: .color)
+        visibility = try container.decodeIfPresent(LocationVisibility.self, forKey: .visibility)
+        expectedVisibilityVersion = try container.decodeIfPresent(Int.self, forKey: .expectedVisibilityVersion)
+        expectedUserSaveId = try container.decodeIfPresent(Int.self, forKey: .expectedUserSaveId)
+    }
 }
 
 // MARK: - Update Location Response

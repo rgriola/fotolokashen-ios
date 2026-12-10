@@ -226,10 +226,10 @@ struct PublicShareLocationView: View {
 
     private func formattedProductionDate(_ value: String?) -> String? {
         guard let value = nonEmpty(value),
-              let date = ProfileDate.birthday(from: value) else {
+              let day = ProductionDate.parse(value) else {
             return nil
         }
-        return ProfileDate.spokenDate(date)
+        return ProfileDate.spokenDate(day)
     }
 }
 
