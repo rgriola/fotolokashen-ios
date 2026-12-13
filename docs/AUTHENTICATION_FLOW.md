@@ -109,6 +109,19 @@ yet been explicitly confirmed.
 - Browser completion is owned by its specific active attempt. Stale completions and external OAuth
   callbacks without an active login are ignored.
 
+### Legal consent after sign-in
+
+Authenticated protected content is replaced by a non-dismissible consent screen until consent is
+allowed. Returning from the background closes the gate and triggers a recheck. The screen links to
+the backend's `/terms` and `/privacy-policy`; opening either link does not indicate agreement.
+Both explicit toggles are required before **Agree and Continue** submits them together.
+
+The consent state is checking, required, allowed, or unavailable. Missing consent values require
+agreement; missing profile fields or a failed check make consent unavailable. A server rejection
+requiring current terms also returns the state to required. Unavailable offers Retry without signing
+the user out; Sign Out and Delete Account remain available. See [API.md](API.md#legal-consent)
+for the checks and endpoint contract.
+
 **Login sheet regression check:** On 2026-12-01, login and logout were tested on
 a physical device; the login sheet did not remain over the map. After changes to
 session restoration or OAuth callbacks, sign out, sign in again, then relaunch

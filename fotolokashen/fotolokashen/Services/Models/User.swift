@@ -44,6 +44,8 @@ nonisolated struct User: Codable, Identifiable {
     let onboardingCompleted: Bool?
     let termsAcceptedAt: String?
     let termsVersion: String?
+    var privacyAcceptedAt: String?
+    var privacyVersion: String?
 
     /// PATCH responses omit this immutable field; never carry it across accounts.
     mutating func preserveCreatedAt(from previous: User) {

@@ -2,9 +2,44 @@ import XCTest
 @testable import fotolokashen
 
 /// Phase 4a — `PhotoUploadQueue` state-machine + retry coverage.
+/// Shares APIClient registration; run with parallel testing disabled.
 final class PhotoUploadQueueTests: XCTestCase {
+    @MainActor private var tokenRefresher: TestTokenRefresher!
+    @MainActor private var queues: [PhotoUploadQueue] = []
+
+    @MainActor
+    override func setUp() async throws {
+        try await super.setUp()
+        // Retain the authenticated, consent-allowed context across worker retries.
+        tokenRefresher = TestTokenRefresher()
+        APIClient.setTokenRefresher(tokenRefresher)
+    }
+
+    @MainActor
+    override func tearDown() async throws {
+        for queue in queues {
+            await queue.cancelAll()
+        }
+        queues.removeAll()
+        APIClient.setTokenRefresher(nil)
+        tokenRefresher = nil
+        try await super.tearDown()
+    }
 
     // MARK: - Helpers
+
+    @MainActor
+    private func makeQueue(
+        uploader: MockPhotoUploadService,
+        maxConcurrent: Int,
+        maxAutoRetries: Int
+    ) -> PhotoUploadQueue {
+        let queue = PhotoUploadQueue(
+            uploader: uploader, maxConcurrent: maxConcurrent, maxAutoRetries: maxAutoRetries
+        )
+        queues.append(queue)
+        return queue
+    }
 
     /// Subscribe to `events()` BEFORE running `action`, then drain until the
     /// predicate returns true (or `timeout` elapses). The queue does not
@@ -44,12 +79,41 @@ final class PhotoUploadQueueTests: XCTestCase {
     // MARK: - Happy Path
 
     @MainActor
+    func testClosedConsentGateRejectsJobWithoutCallingUploader() async {
+        tokenRefresher.consentDenied = true
+        let context = APIClient.currentRequestContext()
+        XCTAssertNotNil(context)
+        XCTAssertTrue(APIClient.sessionIsCurrent(context))
+        XCTAssertFalse(APIClient.protectedWorkAllowed(context))
+        let mock = MockPhotoUploadService()
+        mock.defaultResponse = .success(MockPhotoUploadService.samplePhoto())
+        let queue = makeQueue(uploader: mock, maxConcurrent: 1, maxAutoRetries: 2)
+        let jobId = UUID()
+
+        let events = await collectEvents(on: queue, until: { events in
+            events.contains { if case .failed = $0 { return true } else { return false } }
+        }, while: {
+            await queue.enqueue(
+                jobId: jobId, compressedData: self.sampleData(),
+                locationId: 1, caption: nil, exif: nil
+            )
+        })
+
+        XCTAssertEqual(events, [
+            .failed(jobId: jobId, reason: LegalConsentError.unavailable.localizedDescription, retryable: false)
+        ])
+        XCTAssertTrue(mock.calls.isEmpty)
+        let inFlight = await queue.inFlightCount
+        XCTAssertEqual(inFlight, 0)
+    }
+
+    @MainActor
     func testEnqueueRunsAndCompletes() async {
         let mock = MockPhotoUploadService()
         let photo = MockPhotoUploadService.samplePhoto(id: 42)
         mock.responses = [.success(photo)]
 
-        let queue = PhotoUploadQueue(uploader: mock, maxConcurrent: 1, maxAutoRetries: 0)
+        let queue = makeQueue(uploader: mock, maxConcurrent: 1, maxAutoRetries: 0)
         let jobId = UUID()
 
         let events = await collectEvents(on: queue, until: { events in
@@ -85,7 +149,7 @@ final class PhotoUploadQueueTests: XCTestCase {
             .success(photo)
         ]
 
-        let queue = PhotoUploadQueue(uploader: mock, maxConcurrent: 1, maxAutoRetries: 2)
+        let queue = makeQueue(uploader: mock, maxConcurrent: 1, maxAutoRetries: 2)
         let jobId = UUID()
 
         // Backoff is 1s + 2s — give it 8s to complete.
@@ -112,7 +176,7 @@ final class PhotoUploadQueueTests: XCTestCase {
         let mock = MockPhotoUploadService()
         mock.defaultResponse = .failure(URLError(.timedOut))
 
-        let queue = PhotoUploadQueue(uploader: mock, maxConcurrent: 1, maxAutoRetries: 1)
+        let queue = makeQueue(uploader: mock, maxConcurrent: 1, maxAutoRetries: 1)
         let jobId = UUID()
 
         // 1 initial + 1 retry, backoff 1s.
@@ -142,7 +206,7 @@ final class PhotoUploadQueueTests: XCTestCase {
         let mock = MockPhotoUploadService()
         mock.defaultResponse = .failure(URLError(.userAuthenticationRequired))
 
-        let queue = PhotoUploadQueue(uploader: mock, maxConcurrent: 1, maxAutoRetries: 5)
+        let queue = makeQueue(uploader: mock, maxConcurrent: 1, maxAutoRetries: 5)
         let jobId = UUID()
 
         let events = await collectEvents(on: queue, timeout: 2.0, until: { events in
@@ -175,7 +239,7 @@ final class PhotoUploadQueueTests: XCTestCase {
             .success(MockPhotoUploadService.samplePhoto())
         ]
 
-        let queue = PhotoUploadQueue(uploader: mock, maxConcurrent: 1, maxAutoRetries: 3)
+        let queue = makeQueue(uploader: mock, maxConcurrent: 1, maxAutoRetries: 3)
         let jobId = UUID()
         let events = await collectEvents(on: queue, until: { events in
             events.contains { if case .failed = $0 { return true } else { return false } }
@@ -208,7 +272,7 @@ final class PhotoUploadQueueTests: XCTestCase {
         mock.delay = 1.0  // Keep the first job running so the second stays pending.
         mock.defaultResponse = .success(MockPhotoUploadService.samplePhoto())
 
-        let queue = PhotoUploadQueue(uploader: mock, maxConcurrent: 1, maxAutoRetries: 0)
+        let queue = makeQueue(uploader: mock, maxConcurrent: 1, maxAutoRetries: 0)
         let firstId = UUID()
         let secondId = UUID()
 
@@ -232,7 +296,7 @@ final class PhotoUploadQueueTests: XCTestCase {
         mock.delay = 0.4
         mock.defaultResponse = .success(MockPhotoUploadService.samplePhoto())
 
-        let queue = PhotoUploadQueue(uploader: mock, maxConcurrent: 2, maxAutoRetries: 0)
+        let queue = makeQueue(uploader: mock, maxConcurrent: 2, maxAutoRetries: 0)
         for _ in 0..<5 {
             await queue.enqueue(
                 jobId: UUID(),

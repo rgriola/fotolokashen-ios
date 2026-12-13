@@ -45,6 +45,25 @@ All API requests (except OAuth endpoints) require authentication via Bearer toke
 Authorization: Bearer <access_token>
 ```
 
+### Legal consent
+
+- `GET /api/v1/users/me` returns a `user` with `termsAcceptedAt`, `termsVersion`,
+  `privacyAcceptedAt`, and `privacyVersion`. iOS requires all four fields to be present and
+  non-empty. Missing fields or a failed check make consent unavailable; null or empty values
+  require agreement.
+- iOS then probes `GET /api/locations?limit=1`. This request bypasses the **local** consent
+  guard, not the server's consent enforcement. Access is allowed only after the profile and
+  probe both succeed. The server checks accepted timestamps and current document versions.
+- `POST /api/onboarding/accept-terms` records both agreements and returns `success` and
+  `termsAcceptedAt`. iOS expects `success: true` and a non-null timestamp, then rechecks the
+  profile and probe. It also rechecks after a failed or invalid submission response; the
+  recheck must allow consent before protected access opens.
+- A `403` response with JSON code `TERMS_ACCEPTANCE_REQUIRED` closes the current consent
+  gate and marks agreement required; other check failures make consent unavailable. The local
+  authenticated-request guard blocks protected requests until consent is allowed, except
+  `GET /api/v1/users/me`, `POST /api/onboarding/accept-terms`,
+  `DELETE /api/auth/delete-account`, and the explicit probe above.
+
 ### OAuth2 Flow (PKCE)
 
 The app uses `ASWebAuthenticationSession` to present an in-app browser sheet for login and registration. Full Safari is never launched — users stay within the app context.

@@ -111,9 +111,18 @@ extension AuthService {
         try keychainService.updateAccessToken(refreshResponse.accessToken, expiresAt: newExpiresAt)
     }
 
-    /// Logout user.
-    func logout() async {
-        guard !isLoggingOut else { return }
+    /// Logout user. A generation-bound consent action must still own the session
+    /// before any mutation or credential access on the main actor.
+    /// Returns the logout generation, including when credential access preserves
+    /// that session; nil means the action was skipped or its session was replaced.
+    @discardableResult
+    func logout(expectedGeneration: UUID? = nil) async -> UUID? {
+        guard !isLoggingOut else { return nil }
+        if let expectedGeneration {
+            guard expectedGeneration == sessionGeneration, isAuthenticated else { return nil }
+            // Preserve consent-only clearing, even if credential access later fails.
+            LocationStore.shared.clear()
+        }
         advanceSessionGeneration()
         let generation = sessionGeneration
         isLoggingOut = true
@@ -138,7 +147,7 @@ extension AuthService {
                     body: revokeRequest,
                     authenticated: false
                 )
-                guard generation == sessionGeneration else { return }
+                guard generation == sessionGeneration else { return nil }
 
                 #if DEBUG
                 if config.enableDebugLogging {
@@ -151,10 +160,10 @@ extension AuthService {
             isAuthenticated = false
             currentUser = nil
         } catch {
-            guard generation == sessionGeneration else { return }
+            guard generation == sessionGeneration else { return nil }
             if error is KeychainAccessFailure {
                 errorMessage = "Unable to access saved credentials. Your session has been preserved."
-                return
+                return generation
             }
             #if DEBUG
             if config.enableDebugLogging {
@@ -165,5 +174,6 @@ extension AuthService {
             isAuthenticated = false
             currentUser = nil
         }
+        return generation
     }
 }

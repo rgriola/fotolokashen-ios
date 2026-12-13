@@ -30,6 +30,7 @@ final class SyncService {
     private var syncRequestedWhileSyncing = false
     private var deferredRetryTask: Task<Void, Never>?
     private var scheduledRetryAt: Date?
+    private var scheduledRetryContext: AuthRequestContext?
     
     // MARK: - Initialization
     
@@ -58,12 +59,7 @@ final class SyncService {
     
     /// Sync all data (locations download + photos upload)
     func syncAll() async {
-        guard networkMonitor.isConnected else {
-            if config.enableDebugLogging {
-                dlog("Sync", "Skipping sync - offline")
-            }
-            return
-        }
+        guard let context = authorizedSyncContext() else { return }
         
         // Don't attempt sync if not authenticated — API calls will just fail with 401
         let hasAccessToken: Bool
@@ -95,15 +91,7 @@ final class SyncService {
             dlog("Sync", "Starting full sync...")
         }
         
-        // Step 1: Download locations from API
-        await syncLocationsFromAPI()
-        progress = 0.5
-        
-        // Step 2: Upload queued photos
-        await syncPhotosToAPI()
-        progress = 1.0
-        
-        lastSyncDate = Date()
+        await syncAuthorizedWork(context)
         
         if config.enableDebugLogging {
             dlog("Sync", "Full sync complete")
@@ -117,25 +105,55 @@ final class SyncService {
             }
         }
     }
+
+    private func authorizedSyncContext() -> AuthRequestContext? {
+        guard networkMonitor.isConnected else {
+            if config.enableDebugLogging {
+                dlog("Sync", "Skipping sync - offline")
+            }
+            return nil
+        }
+        let context = APIClient.currentRequestContext()
+        return APIClient.protectedWorkAllowed(context) ? context : nil
+    }
     
     /// Sync locations from API to local cache
     func syncLocationsFromAPI() async {
         guard networkMonitor.isConnected else { return }
+        let context = APIClient.currentRequestContext()
+        guard APIClient.protectedWorkAllowed(context) else { return }
 
         do {
             try await LocationRepository.shared.syncLocations {
-                try await locationService.fetchLocations()
+                let locations = try await APIClient.$originatingRequestContext.withValue(context) {
+                    try await locationService.fetchLocations()
+                }
+                guard APIClient.protectedWorkAllowed(context) else { throw CancellationError() }
+                return locations
             } cache: {
+                guard APIClient.protectedWorkAllowed(context) else { throw CancellationError() }
                 try dataManager.saveLocations($0)
             }
         } catch {
             Log.locations.error("Location sync failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
         }
     }
+
+    private func syncAuthorizedWork(_ context: AuthRequestContext?) async {
+        await syncLocationsFromAPI()
+        guard APIClient.protectedWorkAllowed(context) else { return }
+        progress = 0.5
+        await syncPhotosToAPI()
+        guard APIClient.protectedWorkAllowed(context) else { return }
+        progress = 1.0
+        lastSyncDate = Date()
+    }
     
     /// Upload queued photos to API
     func syncPhotosToAPI() async {
         guard networkMonitor.isConnected else { return }
+        let context = APIClient.currentRequestContext()
+        guard APIClient.protectedWorkAllowed(context) else { return }
         
         do {
             let queuedPhotos = try dataManager.fetchQueuedPhotos()
@@ -155,7 +173,8 @@ final class SyncService {
             var failedCount = 0
             
             for (index, offlinePhoto) in queuedPhotos.enumerated() {
-                guard networkMonitor.isConnected, !Task.isCancelled else {
+                guard networkMonitor.isConnected, !Task.isCancelled,
+                      APIClient.protectedWorkAllowed(context) else {
                     break
                 }
 
@@ -188,12 +207,15 @@ final class SyncService {
                     }
                     
                     // Upload photo
-                    let _ = try await photoUploadService.uploadPhoto(
-                        image: image,
-                        locationId: offlinePhoto.locationId,
-                        location: location,
-                        caption: offlinePhoto.caption
-                    )
+                    let _ = try await APIClient.$originatingRequestContext.withValue(context) {
+                        try await photoUploadService.uploadPhoto(
+                            image: image,
+                            locationId: offlinePhoto.locationId,
+                            location: location,
+                            caption: offlinePhoto.caption
+                        )
+                    }
+                    guard APIClient.protectedWorkAllowed(context) else { break }
                     
                     // Remove from queue on success
                     try dataManager.removeFromQueue(offlinePhoto)
@@ -206,27 +228,13 @@ final class SyncService {
                 } catch {
                     if Task.isCancelled ||
                         error is CancellationError ||
+                        error is LegalConsentError ||
+                        !APIClient.protectedWorkAllowed(context) ||
                         (error as? URLError)?.code == .cancelled {
                         break
                     }
 
-                    if let apiError = error as? APIError,
-                       case .rateLimited(let retryNotBefore) = apiError {
-                        offlinePhoto.deferRetry(
-                            until: retryNotBefore,
-                            message: error.localizedDescription
-                        )
-                        scheduleDeferredPhotoRetry(at: retryNotBefore)
-                    } else {
-                        offlinePhoto.markRetried()
-                        offlinePhoto.setError(error.localizedDescription)
-                    }
-
-                    do {
-                        try dataManager.saveQueueChanges()
-                    } catch {
-                        Log.persistence.error("Failed to persist queued photo retry state")
-                    }
+                    recordPhotoUploadFailure(error, for: offlinePhoto)
                     failedCount += 1
                     
                     if config.enableDebugLogging {
@@ -249,13 +257,38 @@ final class SyncService {
         }
     }
 
+    private func recordPhotoUploadFailure(_ error: Error, for offlinePhoto: OfflinePhoto) {
+        if let apiError = error as? APIError,
+           case .rateLimited(let retryNotBefore) = apiError {
+            offlinePhoto.deferRetry(
+                until: retryNotBefore,
+                message: error.localizedDescription
+            )
+            scheduleDeferredPhotoRetry(at: retryNotBefore)
+        } else {
+            offlinePhoto.markRetried()
+            offlinePhoto.setError(error.localizedDescription)
+        }
+
+        do {
+            try dataManager.saveQueueChanges()
+        } catch {
+            Log.persistence.error("Failed to persist queued photo retry state")
+        }
+    }
+
     private func scheduleDeferredPhotoRetry(at date: Date) {
-        if let scheduledRetryAt, scheduledRetryAt <= date {
+        let context = APIClient.currentRequestContext()
+        guard APIClient.protectedWorkAllowed(context) else { return }
+        if let scheduledRetryAt, scheduledRetryAt <= date,
+           scheduledRetryContext?.session == context?.session,
+           scheduledRetryContext?.consentRevision == context?.consentRevision {
             return
         }
 
         deferredRetryTask?.cancel()
         scheduledRetryAt = date
+        scheduledRetryContext = context
         deferredRetryTask = Task {
             let delay = min(7 * 24 * 60 * 60, max(0, date.timeIntervalSinceNow))
             let nanoseconds = UInt64(delay * 1_000_000_000)
@@ -263,7 +296,9 @@ final class SyncService {
 
             guard !Task.isCancelled else { return }
             scheduledRetryAt = nil
+            scheduledRetryContext = nil
             deferredRetryTask = nil
+            guard APIClient.protectedWorkAllowed(context) else { return }
             await syncAll()
         }
     }
