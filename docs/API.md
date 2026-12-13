@@ -63,6 +63,11 @@ Authorization: Bearer <access_token>
   authenticated-request guard blocks protected requests until consent is allowed, except
   `GET /api/v1/users/me`, `POST /api/onboarding/accept-terms`,
   `DELETE /api/auth/delete-account`, and the explicit probe above.
+- **Verified startup presentation — December 13, 2026 12:42 EST:** During profile/probe
+  checking, iOS presents neutral loading rather than acceptance text. If consent status is
+  unavailable, it presents retry and account actions without treating the failure as missing
+  consent. Only a required/explicit agreement result presents the legal agreement. This note
+  describes presentation only; it does not change the endpoint contract.
 
 ### OAuth2 Flow (PKCE)
 

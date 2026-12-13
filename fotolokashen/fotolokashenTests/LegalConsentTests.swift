@@ -77,6 +77,88 @@ final class LegalConsentTests: XCTestCase {
         XCTAssertEqual(try KeychainService.shared.getRefreshToken(), "stub-refresh-token", file: file, line: line)
     }
 
+    // This exercises the same pure routing decision used by LegalConsentView.
+    private func assertRestoredCheckResolves(to expected: LegalConsentState, probes: Bool) async throws {
+        try saveCredentials()
+        let started = expectation(description: "Initial consent profile request started")
+        let release = ConsentURLProtocol.holdNext("/api/v1/users/me", started: started)
+        defer { release.release() }
+        sut = AuthService(apiClient: client, postConsentSync: {})
+
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertTrue(sut.isAuthenticated)
+        XCTAssertFalse(sut.isRestoringInitialSession)
+        XCTAssertEqual(sut.legalConsentState, .checking)
+        XCTAssertFalse(sut.isProtectedWorkAllowed(sut.requestContext()))
+        XCTAssertFalse(ConsentURLProtocol.paths.contains("/api/locations"))
+        XCTAssertEqual(
+            LegalConsentView.presentation(
+                for: sut.legalConsentState,
+                operationInProgress: false,
+                operationStartedFromRequired: false
+            ),
+            .loading
+        )
+        try assertCredentialsPreserved()
+
+        release.release()
+        await waitForConsent(expected)
+        XCTAssertEqual(sut.legalConsentState, expected)
+        XCTAssertEqual(
+            LegalConsentView.presentation(
+                for: sut.legalConsentState,
+                operationInProgress: false,
+                operationStartedFromRequired: false
+            ),
+            expected == .required ? .legalContent : .accountStatus
+        )
+        // Allowed consent reopens protected access, so the app root replaces this view.
+        XCTAssertEqual(sut.isProtectedWorkAllowed(sut.requestContext()), expected == .allowed)
+        XCTAssertEqual(ConsentURLProtocol.paths.contains("/api/locations"), probes)
+        try assertCredentialsPreserved()
+    }
+
+    func testPresentationDuringOperationPreservesRequiredLegalContentOnlyWhenAppropriate() {
+        XCTAssertEqual(
+            LegalConsentView.presentation(
+                for: .checking,
+                operationInProgress: true,
+                operationStartedFromRequired: true
+            ),
+            .legalContent
+        )
+        XCTAssertEqual(
+            LegalConsentView.presentation(
+                for: .checking,
+                operationInProgress: true,
+                operationStartedFromRequired: false
+            ),
+            .accountStatus
+        )
+        XCTAssertEqual(
+            LegalConsentView.presentation(
+                for: .checking,
+                operationInProgress: false,
+                operationStartedFromRequired: true
+            ),
+            .loading
+        )
+    }
+
+    func testRestoredPendingConsentResolvesToAllowed() async throws {
+        try await assertRestoredCheckResolves(to: .allowed, probes: true)
+    }
+
+    func testRestoredPendingConsentResolvesToRequired() async throws {
+        ConsentURLProtocol.configure(profile: ConsentURLProtocol.nullProfile)
+        try await assertRestoredCheckResolves(to: .required, probes: false)
+    }
+
+    func testRestoredPendingConsentResolvesToUnavailable() async throws {
+        ConsentURLProtocol.configure(profileResponse: .init(status: 503, body: "{}"))
+        try await assertRestoredCheckResolves(to: .unavailable, probes: false)
+    }
+
     func testRestoredSessionChecksConsentBeforeProtectedWorkIsAllowed() async throws {
         try saveCredentials()
         sut = AuthService(apiClient: client, postConsentSync: {})

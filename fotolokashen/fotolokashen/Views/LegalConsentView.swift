@@ -12,14 +12,25 @@ struct LegalConsentView: View {
     @State private var agreesToTerms = false
     @State private var agreesToPrivacy = false
     @State private var operation: Operation?
+    @State private var operationStartedFromRequired = false
     @State private var feedback: String?
     @State private var showingSignOutConfirmation = false
     @State private var showingDeleteConfirmation = false
+    @State private var confirmationContext: ConfirmationContext?
     @State private var focusAfterDeletionFailure: FocusElement?
     @AccessibilityFocusState private var focusedElement: FocusElement?
 
+    private struct ConfirmationContext {
+        let consentState: LegalConsentState
+        let sessionGeneration: UUID
+    }
+
     private enum Operation: Equatable {
         case accept, retry, signOut, deleteAccount
+    }
+
+    enum Presentation: Equatable {
+        case loading, legalContent, accountStatus
     }
 
     private enum FocusElement: Hashable {
@@ -27,7 +38,7 @@ struct LegalConsentView: View {
     }
 
     private struct FocusKey: Equatable {
-        let checking: Bool
+        let consentState: LegalConsentState
         let operation: Operation?
         let hasDeletionFailure: Bool
         let isLoggingOut: Bool
@@ -38,13 +49,37 @@ struct LegalConsentView: View {
         authService.legalConsentState == .checking
     }
 
+    static func presentation(
+        for state: LegalConsentState,
+        operationInProgress: Bool,
+        operationStartedFromRequired: Bool
+    ) -> Presentation {
+        if state == .checking {
+            guard operationInProgress else { return .loading }
+            return operationStartedFromRequired ? .legalContent : .accountStatus
+        }
+        return state == .required ? .legalContent : .accountStatus
+    }
+
+    private var presentation: Presentation {
+        Self.presentation(
+            for: authService.legalConsentState,
+            operationInProgress: operation != nil,
+            operationStartedFromRequired: operationStartedFromRequired
+        )
+    }
+
     private var busy: Bool {
         operation != nil || authService.isLoggingOut || hasDeletionFailure
     }
 
-    var body: some View {
-        NavigationStack {
-            Form {
+    private var showsLegalContent: Bool {
+        presentation == .legalContent
+    }
+
+    private var consentForm: some View {
+        Form {
+            if showsLegalContent {
                 Section {
                     Text("To continue using Fotolokashen, agree to the Terms of Service and Privacy Policy.")
                         .fixedSize(horizontal: false, vertical: true)
@@ -58,110 +93,139 @@ struct LegalConsentView: View {
                     legalLink("Terms of Service", path: "terms")
                     legalLink("Privacy Policy", path: "privacy-policy")
                 }
+            }
 
-                if checking && operation == nil {
-                    Section {
-                        ProgressView("Checking consent…")
-                            .frame(minHeight: 44)
-                            .accessibilityFocused($focusedElement, equals: .checking)
-                            .accessibilityIdentifier("consent.checking")
-                    }
-                } else if !checking && authService.legalConsentState == .required {
-                    Section {
-                        Toggle(isOn: $agreesToTerms) {
-                            Text("I agree to the Terms of Service")
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("consent.termsToggle")
-                        Toggle(isOn: $agreesToPrivacy) {
-                            Text("I agree to the Privacy Policy")
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("consent.privacyToggle")
-                    } header: {
-                        Text("Your agreement")
-                    } footer: {
-                        Text("Both agreements are required to continue. Your choices are submitted together when you tap Agree and Continue.")
-                    }
-                    .disabled(busy)
-
-                    Section {
-                        Button {
-                            guard agreesToTerms, agreesToPrivacy, !busy else { return }
-                            feedback = nil
-                            operation = .accept
-                        } label: {
-                            Text("Agree and Continue")
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .disabled(!agreesToTerms || !agreesToPrivacy || busy)
-                        .accessibilityHint("Submits both agreements.")
-                        .accessibilityIdentifier("consent.acceptButton")
-                    }
-                } else if !checking && authService.legalConsentState == .unavailable {
-                    Section {
-                        Text("Consent could not be confirmed. Check your connection and try again. You have not been signed out.")
+            if !checking && authService.legalConsentState == .required {
+                Section {
+                    Toggle(isOn: $agreesToTerms) {
+                        Text("I agree to the Terms of Service")
                             .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityFocused($focusedElement, equals: .status)
-                            .accessibilityIdentifier("consent.unavailable")
-                        Button {
-                            feedback = nil
-                            operation = .retry
-                        } label: {
-                            Text("Retry")
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .disabled(busy)
-                        .accessibilityIdentifier("consent.retryButton")
                     }
-                }
-
-                if let operation {
-                    Section {
-                        ProgressView(progressLabel(for: operation))
-                            .frame(minHeight: 44)
-                            .accessibilityFocused($focusedElement, equals: .progress)
-                            .accessibilityIdentifier("consent.progress")
-                    }
-                }
-
-                if let feedback {
-                    Section {
-                        Text(feedback)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("consent.termsToggle")
+                    Toggle(isOn: $agreesToPrivacy) {
+                        Text("I agree to the Privacy Policy")
                             .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityFocused($focusedElement, equals: .feedback)
-                            .accessibilityIdentifier("consent.feedback")
                     }
-                }
-
-                Section("Account") {
-                    Button(role: .destructive) {
-                        showingSignOutConfirmation = true
-                    } label: {
-                        Text("Sign Out")
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityFocused($focusedElement, equals: .signOut)
-                    .accessibilityIdentifier("consent.signOutButton")
-                    Button(role: .destructive) {
-                        showingDeleteConfirmation = true
-                    } label: {
-                        Text("Delete Account")
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityFocused($focusedElement, equals: .deleteAccount)
-                    .accessibilityIdentifier("consent.deleteAccountButton")
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("consent.privacyToggle")
+                } header: {
+                    Text("Your agreement")
+                } footer: {
+                    Text("Both agreements are required to continue. Your choices are submitted together when you tap Agree and Continue.")
                 }
                 .disabled(busy)
+
+                Section {
+                    Button {
+                        guard authService.legalConsentState == .required,
+                              agreesToTerms, agreesToPrivacy, !busy else { return }
+                        feedback = nil
+                        operationStartedFromRequired = true
+                        operation = .accept
+                    } label: {
+                        Text("Agree and Continue")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(!agreesToTerms || !agreesToPrivacy || busy)
+                    .accessibilityHint("Submits both agreements.")
+                    .accessibilityIdentifier("consent.acceptButton")
+                }
+            } else if !checking && authService.legalConsentState == .unavailable {
+                Section {
+                    Text("Consent could not be confirmed. Check your connection and try again. You have not been signed out.")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityFocused($focusedElement, equals: .status)
+                        .accessibilityIdentifier("consent.unavailable")
+                    Button {
+                        guard authService.legalConsentState == .unavailable, !busy else { return }
+                        feedback = nil
+                        operationStartedFromRequired = false
+                        operation = .retry
+                    } label: {
+                        Text("Retry")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(busy)
+                    .accessibilityIdentifier("consent.retryButton")
+                }
             }
-            .navigationTitle("Terms & Privacy")
-            .navigationBarTitleDisplayMode(.inline)
+
+            if let operation {
+                Section {
+                    ProgressView {
+                        Text(progressLabel(for: operation))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(minHeight: 44)
+                    .accessibilityFocused($focusedElement, equals: .progress)
+                    .accessibilityIdentifier("consent.progress")
+                }
+            }
+
+            if let feedback {
+                Section {
+                    Text(feedback)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityFocused($focusedElement, equals: .feedback)
+                        .accessibilityIdentifier("consent.feedback")
+                }
+            }
+
+            Section("Account") {
+                Button(role: .destructive) {
+                    confirmationContext = ConfirmationContext(
+                        consentState: authService.legalConsentState,
+                        sessionGeneration: authService.sessionGeneration
+                    )
+                    showingSignOutConfirmation = true
+                } label: {
+                    Text("Sign Out")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityFocused($focusedElement, equals: .signOut)
+                .accessibilityIdentifier("consent.signOutButton")
+                Button(role: .destructive) {
+                    confirmationContext = ConfirmationContext(
+                        consentState: authService.legalConsentState,
+                        sessionGeneration: authService.sessionGeneration
+                    )
+                    showingDeleteConfirmation = true
+                } label: {
+                    Text("Delete Account")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityFocused($focusedElement, equals: .deleteAccount)
+                .accessibilityIdentifier("consent.deleteAccountButton")
+            }
+            .disabled(busy)
+        }
+        .navigationTitle(showsLegalContent ? "Terms & Privacy" : "Account Status")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    var body: some View {
+        NavigationStack {
+            // Keep the task host stable when the loading and form content swap.
+            ZStack {
+                if presentation == .loading {
+                    ProgressView {
+                        Text("Checking your account…")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal)
+                    .frame(minHeight: 44)
+                    .accessibilityFocused($focusedElement, equals: .checking)
+                    .accessibilityIdentifier("consent.checking")
+                } else {
+                    consentForm
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .interactiveDismissDisabled()
             .confirmationDialog("Sign out of Fotolokashen?", isPresented: $showingSignOutConfirmation, titleVisibility: .visible) {
                 Button("Sign Out", role: .destructive) { beginAccountOperation(.signOut) }
@@ -180,7 +244,7 @@ struct LegalConsentView: View {
                 }
             }
             .task(id: FocusKey(
-                checking: checking,
+                consentState: authService.legalConsentState,
                 operation: operation,
                 hasDeletionFailure: hasDeletionFailure,
                 isLoggingOut: authService.isLoggingOut,
@@ -190,6 +254,8 @@ struct LegalConsentView: View {
                 guard !Task.isCancelled, !hasDeletionFailure else { return }
                 if operation != nil {
                     focusedElement = .progress
+                } else if checking {
+                    focusedElement = .checking
                 } else if let target = focusAfterDeletionFailure {
                     guard !authService.isLoggingOut else { return }
                     // Let the root alert's dismissal transition finish first.
@@ -205,8 +271,6 @@ struct LegalConsentView: View {
                     focusAfterDeletionFailure = nil
                 } else if feedback != nil {
                     focusedElement = .feedback
-                } else if checking {
-                    focusedElement = .checking
                 } else {
                     focusedElement = authService.legalConsentState == .unavailable
                         ? .status : .introduction
@@ -225,11 +289,17 @@ struct LegalConsentView: View {
             .onChange(of: showingDeleteConfirmation) { _, showing in
                 if !showing { restoreFocusAfterConfirmation(to: .deleteAccount) }
             }
+            .onChange(of: authService.legalConsentState) { _, _ in
+                showingSignOutConfirmation = false
+                showingDeleteConfirmation = false
+            }
             .onChange(of: authService.sessionGeneration) { _, _ in
                 // Agreement is always explicit and local to the current session.
                 agreesToTerms = false
                 agreesToPrivacy = false
                 feedback = nil
+                showingSignOutConfirmation = false
+                showingDeleteConfirmation = false
             }
         }
     }
@@ -335,19 +405,22 @@ struct LegalConsentView: View {
     }
 
     private func beginAccountOperation(_ requestedOperation: Operation) {
-        guard !busy, let id = authService.beginConsentAccountAction() else { return }
+        guard !checking, !busy, let id = authService.beginConsentAccountAction() else { return }
         let generation = authService.sessionGeneration
         feedback = nil
+        operationStartedFromRequired = authService.legalConsentState == .required
         operation = requestedOperation
         focusedElement = .progress
         Task { await perform(requestedOperation, generation: generation, accountActionID: id) }
     }
 
     private func restoreFocusAfterConfirmation(to element: FocusElement) {
+        let context = confirmationContext
         Task { @MainActor in
             await Task.yield()
-            guard !showingSignOutConfirmation, !showingDeleteConfirmation,
-                  !busy, focusedElement != .progress else { return }
+            guard let context, !showingSignOutConfirmation, !showingDeleteConfirmation,
+                  !checking, !busy, authService.legalConsentState == context.consentState,
+                  authService.sessionGeneration == context.sessionGeneration else { return }
             focusedElement = element
         }
     }
