@@ -4,6 +4,382 @@ import Observation
 import OSLog
 import SwiftUI
 
+enum LegalConsentState: Equatable {
+    case checking, required, allowed, unavailable
+}
+
+extension AuthService {
+    func requestContext() -> AuthRequestContext {
+        AuthRequestContext(session: sessionGeneration, consentRevision: consentRevision)
+    }
+
+    func isCurrentSession(_ context: AuthRequestContext) -> Bool {
+        context.session == sessionGeneration && isAuthenticated && !isLoggingOut
+    }
+
+    func isProtectedWorkAllowed(_ context: AuthRequestContext) -> Bool {
+        isCurrentSession(context) && context.consentRevision == consentRevision
+            && legalConsentState == .allowed && !accountActionInProgress
+    }
+
+    func requireLegalConsent(for context: AuthRequestContext) {
+        guard isCurrentConsentCheck(context) else { return }
+        consentRevision = UUID()
+        legalConsentState = .required
+    }
+
+    /// Close service authorization before scheduling any foreground work.
+    func prepareForForegroundConsentCheck() {
+        guard isAuthenticated, !isLoggingOut else { return }
+        consentRevision = UUID()
+        legalConsentState = .checking
+    }
+
+    func beginConsentAccountAction() -> UUID? {
+        guard isAuthenticated, !isLoggingOut, consentAccountActionID == nil else { return nil }
+        let id = UUID()
+        consentAccountActionID = id
+        // Previously authorized work must not resume after the action ends.
+        consentRevision = UUID()
+        return id
+    }
+
+    func endConsentAccountAction(_ id: UUID) {
+        guard consentAccountActionID == id else { return }
+        consentAccountActionID = nil
+        guard isAuthenticated, !isLoggingOut else { return }
+        // A check may have completed during the action. Recheck rather than
+        // reopening the gate on its result or on an old request context.
+        consentRevision = UUID()
+        legalConsentState = .checking
+        let generation = sessionGeneration
+        Task {
+            guard generation == sessionGeneration else { return }
+            await refreshLegalConsent()
+        }
+    }
+
+    /// Compatibility entry point for generation-bound consent account actions.
+    @discardableResult
+    func logoutConsentAccountAction(generation expectedGeneration: UUID) async -> UUID? {
+        await logout(expectedGeneration: expectedGeneration)
+    }
+
+    func handleRejectedRefresh(_ error: Error, context: AuthRequestContext, staleAccessToken: String?) {
+        guard isCurrentSession(context) else { return }
+        if let staleAccessToken, let currentToken = try? keychainService.getAccessToken(),
+           currentToken != staleAccessToken { return }
+        guard isUnrecoverableAuthError(error) else {
+            guard context.consentRevision == consentRevision,
+                  !(error is CancellationError), legalConsentState != .required else { return }
+            consentRevision = UUID()
+            legalConsentState = .unavailable
+            return
+        }
+        guard let staleAccessToken,
+              let currentToken = try? keychainService.getAccessToken(),
+              currentToken == staleAccessToken else { return }
+        advanceSessionGeneration()
+        retireInteractiveAuth()
+        isLoggingOut = false
+        isLoading = false
+        isAuthenticated = false
+        currentUser = nil
+        try? keychainService.clearTokens()
+        LocationStore.shared.clear()
+        errorMessage = "Your session has expired. Please log in again."
+    }
+
+    func refreshLegalConsent() async {
+        guard isAuthenticated, !isLoggingOut, consentSubmissionID == nil else { return }
+        consentRevision = UUID()
+        let context = requestContext()
+        legalConsentState = .checking
+        await checkLegalConsent(context: context)
+    }
+
+    private func checkLegalConsent(context: AuthRequestContext) async {
+        do {
+            let response = try await Self.$profileRequestGeneration.withValue(context.session) {
+                try await APIClient.$originatingSession.withValue(context.session) {
+                    try await APIClient.$originatingRequestContext.withValue(context) {
+                        try await apiClient.getLegalUser()
+                    }
+                }
+            }
+            guard isCurrentConsentCheck(context) else { return }
+            currentUser = response.user
+            guard response.hasConsentFields else {
+                legalConsentState = .unavailable
+                return
+            }
+            let user = response.user
+            let recordedConsent = [
+                user.termsAcceptedAt, user.termsVersion,
+                user.privacyAcceptedAt, user.privacyVersion
+            ]
+            guard recordedConsent.allSatisfy({
+                guard let value = $0 else { return false }
+                return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }) else {
+                legalConsentState = .required
+                return
+            }
+            try await Self.$profileRequestGeneration.withValue(context.session) {
+                try await APIClient.$originatingSession.withValue(context.session) {
+                    try await APIClient.$originatingRequestContext.withValue(context) {
+                        try await apiClient.probeLegalConsent()
+                    }
+                }
+            }
+            guard isCurrentConsentCheck(context) else { return }
+            legalConsentState = .allowed
+            Task {
+                guard isProtectedWorkAllowed(context) else { return }
+                await postConsentSync()
+            }
+        } catch {
+            guard isCurrentConsentCheck(context) else { return }
+            if let consentError = error as? LegalConsentError, case .required = consentError {
+                legalConsentState = .required
+            } else {
+                legalConsentState = .unavailable
+            }
+        }
+    }
+
+    private func isCurrentConsentCheck(_ context: AuthRequestContext) -> Bool {
+        isCurrentSession(context) && context.consentRevision == consentRevision
+    }
+
+    func acceptLegalConsent() async throws {
+        guard isAuthenticated, !isLoggingOut else { throw LegalConsentError.unavailable }
+        guard consentSubmissionID == nil else { throw LegalConsentError.submissionInProgress }
+        guard legalConsentState == .required else { throw LegalConsentError.unavailable }
+        let id = UUID()
+        consentSubmissionID = id
+        consentRevision = UUID()
+        let submissionContext = requestContext()
+        let generation = submissionContext.session
+        legalConsentState = .checking
+        defer {
+            if consentSubmissionID == id {
+                consentSubmissionID = nil
+                if generation == sessionGeneration,
+                   submissionContext.consentRevision != consentRevision,
+                   legalConsentState == .checking {
+                    Task {
+                        guard generation == sessionGeneration else { return }
+                        await refreshLegalConsent()
+                    }
+                }
+            }
+        }
+
+        var submissionError: Error?
+        do {
+            let response: LegalAcceptanceResponse = try await Self.$profileRequestGeneration.withValue(generation) {
+                try await APIClient.$originatingSession.withValue(generation) {
+                    try await APIClient.$originatingRequestContext.withValue(submissionContext) {
+                        try await apiClient.post("/api/onboarding/accept-terms")
+                    }
+                }
+            }
+            if !response.success || response.termsAcceptedAt == nil {
+                submissionError = LegalConsentError.unavailable
+            }
+        } catch {
+            submissionError = error
+        }
+        guard isCurrentConsentCheck(submissionContext), consentSubmissionID == id else {
+            if isCurrentSession(submissionContext), consentSubmissionID == id,
+               legalConsentState == .required,
+               let error = submissionError as? LegalConsentError, case .required = error {
+                throw error
+            }
+            throw CancellationError()
+        }
+
+        consentRevision = UUID()
+        let context = requestContext()
+        legalConsentState = .checking
+        await checkLegalConsent(context: context)
+        guard generation == sessionGeneration, consentSubmissionID == id else {
+            throw CancellationError()
+        }
+        guard legalConsentState == .allowed else {
+            if let submissionError { throw submissionError }
+            throw legalConsentState == .required ? LegalConsentError.required : LegalConsentError.unavailable
+        }
+    }
+}
+
+nonisolated extension APIClient {
+    func getCurrentUser() async throws -> User {
+        let response: V1MeResponse = try await get("/api/v1/users/me", authenticated: true)
+        return response.user
+    }
+
+    func getLegalUser() async throws -> LegalUserResponse {
+        let response: LegalMeResponse = try await get("/api/v1/users/me")
+        return response.user
+    }
+
+    func probeLegalConsent() async throws {
+        let _: LegalProbeResponse = try await request(
+            path: "/api/locations?limit=1",
+            method: "GET",
+            body: nil as String?,
+            isConsentProbe: true
+        )
+    }
+
+    static func isConsentRequiredResponse(_ data: Data) -> Bool {
+        (try? JSONDecoder().decode(ConsentCodeResponse.self, from: data).code)
+            == "TERMS_ACCEPTANCE_REQUIRED"
+    }
+
+    @concurrent
+    func handleResponse<T: Decodable & Sendable, B: Encodable & Sendable>(
+        data responseData: Data,
+        response: URLResponse,
+        request: URLRequest,
+        startedAt: ContinuousClock.Instant?,
+        options: APIRequestOptions<B>
+    ) async throws -> T {
+        var data = responseData
+        defer {
+            if options.useTransientSession {
+                data.resetBytes(in: data.startIndex..<data.endIndex)
+            }
+        }
+
+        let httpResponse = try validateResponse(response)
+        try await Self.validateSession(
+            authenticated: options.authenticated,
+            originatingSession: nil,
+            context: options.requestContext
+        )
+        #if DEBUG
+        if Log.debugEnabled, let startedAt {
+            let elapsed = startedAt.duration(to: .now)
+            Log.network.debug("Request completed; status=\(httpResponse.statusCode, privacy: .public); duration=\(elapsed, privacy: .public)")
+        }
+        #endif
+        if httpResponse.statusCode >= 400 {
+            Log.network.error("HTTP request rejected; status=\(httpResponse.statusCode, privacy: .public)")
+        }
+
+        if httpResponse.statusCode == 401 && options.authenticated {
+            return try await retryAuthorizedRequest(request, options: options)
+        }
+        if httpResponse.statusCode == 403, Self.isConsentRequiredResponse(data) {
+            await Self.reportConsentRequired(options.requestContext)
+            throw LegalConsentError.required
+        }
+
+        let result: T = try handleStatusCode(
+            httpResponse.statusCode,
+            data: data,
+            retryAfter: httpResponse.value(forHTTPHeaderField: "Retry-After"),
+            redactErrorDetails: options.useTransientSession
+        )
+        try await Self.validateSession(
+            authenticated: options.authenticated,
+            originatingSession: nil,
+            context: options.requestContext
+        )
+        try await Self.validateConsent(options.requiresConsent, context: options.requestContext)
+        try Task.checkCancellation()
+        return result
+    }
+
+    @concurrent
+    private func retryAuthorizedRequest<T: Decodable & Sendable, B: Encodable & Sendable>(
+        _ urlRequest: URLRequest,
+        options: APIRequestOptions<B>
+    ) async throws -> T {
+        let sentAccessToken = urlRequest.value(forHTTPHeaderField: "Authorization")
+            .flatMap { $0.hasPrefix("Bearer ") ? String($0.dropFirst(7)) : nil }
+        try await Self.validateSession(
+            authenticated: true,
+            originatingSession: nil,
+            context: options.requestContext
+        )
+        try await Self.validateConsent(options.requiresConsent, context: options.requestContext)
+        guard options.allowRetry else { throw APIError.unauthorized }
+        try await Self.refreshForRetry(staleAccessToken: sentAccessToken, context: options.requestContext)
+        try await Self.validateSession(
+            authenticated: true,
+            originatingSession: nil,
+            context: options.requestContext
+        )
+        var retryOptions = options
+        retryOptions.allowRetry = false
+        return try await request(
+            path: retryOptions.path,
+            method: retryOptions.method,
+            body: retryOptions.body,
+            authenticated: retryOptions.authenticated,
+            allowRetry: retryOptions.allowRetry,
+            useTransientSession: retryOptions.useTransientSession,
+            requestContext: retryOptions.requestContext,
+            isConsentProbe: retryOptions.isConsentProbe
+        )
+    }
+}
+
+private nonisolated struct ConsentCodeResponse: Decodable {
+    let code: String?
+}
+
+private nonisolated struct LegalMeResponse: Decodable {
+    let user: LegalUserResponse
+}
+
+nonisolated struct LegalUserResponse: Decodable {
+    let user: User
+    let hasConsentFields: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case termsAcceptedAt, termsVersion, privacyAcceptedAt, privacyVersion
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        hasConsentFields = fields.contains(.termsAcceptedAt) && fields.contains(.termsVersion)
+            && fields.contains(.privacyAcceptedAt) && fields.contains(.privacyVersion)
+        user = try User(from: decoder)
+    }
+}
+
+private nonisolated struct LegalProbeResponse: Decodable {
+    init(from decoder: Decoder) throws {}
+}
+
+nonisolated struct LegalAcceptanceResponse: Decodable {
+    let success: Bool
+    let termsAcceptedAt: String?
+}
+nonisolated struct AuthRequestContext: Sendable {
+    let session: UUID
+    let consentRevision: UUID
+}
+
+nonisolated enum LegalConsentError: Error, LocalizedError {
+    case required
+    case unavailable
+    case submissionInProgress
+
+    var errorDescription: String? {
+        switch self {
+        case .required: return "Please accept the current terms and privacy policy."
+        case .unavailable: return "Unable to verify consent. Please try again."
+        case .submissionInProgress: return "Consent submission is already in progress."
+        }
+    }
+}
+
 /// Authentication service managing OAuth2 PKCE flow
 @Observable
 @MainActor
@@ -11,7 +387,14 @@ final class AuthService: TokenRefreshing {
     
     // MARK: - Observable Properties
     
-    var isAuthenticated = false
+    var isAuthenticated = false {
+        didSet {
+            if isAuthenticated && !oldValue { authenticationIdentity = UUID() }
+        }
+    }
+    /// Changes on authentication, not on sign-out or token/consent revisions.
+    /// Allows non-sensitive, in-memory notices to survive sign-out only.
+    private(set) var authenticationIdentity = UUID()
     var currentUser: User? {
         didSet {
             guard var user = currentUser, let previous = oldValue,
@@ -24,6 +407,11 @@ final class AuthService: TokenRefreshing {
     var errorMessage: String?
     var awaitingVerification = false
     var awaitingPasswordReset = false
+    private(set) var legalConsentState: LegalConsentState = .checking
+    @ObservationIgnored private var consentRevision = UUID()
+    @ObservationIgnored private var consentSubmissionID: UUID?
+    private var consentAccountActionID: UUID?
+    var accountActionInProgress: Bool { consentAccountActionID != nil }
     private(set) var isRestoringInitialSession = true
     var canStartInteractiveAuth: Bool {
         !isRestoringInitialSession && !isAuthenticated && !isLoading && browserAttempt == nil && verificationID == nil
@@ -32,6 +420,7 @@ final class AuthService: TokenRefreshing {
     // MARK: - Properties
     
     let apiClient: APIClient
+    @ObservationIgnored private let postConsentSync: @MainActor () async -> Void
     let keychainService = KeychainService.shared
     let config = ConfigLoader.shared
     
@@ -61,9 +450,32 @@ final class AuthService: TokenRefreshing {
     // APIClient may call back into refresh or synchronously post a 401
     // notification before getCurrentUser() returns to its caller.
     @TaskLocal static var profileRequestGeneration: UUID?
+    /// Tracks an in-flight authorization-code exchange so a duplicate OAuth
+    /// callback for the *same* code is coalesced into the original request
+    /// instead of firing a second token exchange. This guards against the
+    /// custom-scheme redirect being delivered to the app twice — once via
+    /// `ASWebAuthenticationSession`'s completion handler and once via
+    /// `onOpenURL` — which previously caused two concurrent requests for the
+    /// same single-use authorization code and an iOS "Token Exchange Failed"
+    /// error (the server now also rejects this as a safety net, but
+    /// de-duplicating here avoids the spurious failure altogether).
+    @ObservationIgnored private var inFlightCodeExchange: (id: UUID, code: String, task: Task<Void, Error>)?
+
+    /// The most recent authorization code that was exchanged successfully.
+    /// The in-flight guard above only covers duplicates that overlap the
+    /// original request; a duplicate callback delivered *after* the exchange
+    /// finished would otherwise start a fresh exchange, fail on the already
+    /// cleared PKCE verifier, and surface a login error to a user who is in
+    /// fact signed in. Remembering the last completed code makes the late
+    /// duplicate a no-op.
+    @ObservationIgnored private var lastCompletedCodeExchange: String?
 
     func advanceSessionGeneration() {
         sessionGeneration = UUID()
+        consentRevision = UUID()
+        consentSubmissionID = nil
+        consentAccountActionID = nil
+        legalConsentState = .checking
         refreshTask?.cancel()
         refreshTask = nil
         if isRestoringInitialSession { isRestoringInitialSession = false }
@@ -120,20 +532,23 @@ final class AuthService: TokenRefreshing {
     }
 
     private func finishAuthentication(replacingSession: Bool = true) {
-        if replacingSession || !isAuthenticated { advanceSessionGeneration() }
+        let newSession = replacingSession || !isAuthenticated
+        if newSession && isAuthenticated { authenticationIdentity = UUID() }
+        if newSession { advanceSessionGeneration() }
         if !isAuthenticated { isAuthenticated = true }
         if browserAttempt != nil || verificationID != nil { errorMessage = nil }
         retireInteractiveAuth()
     }
-    
+
     // MARK: - Initialization
 
-    /// - Parameter apiClient: Defaults to the shared singleton. Overridable
-    ///   only to let unit tests inject a stubbed `APIClient` (see
-    ///   `APIClient(session:baseURL:)`); production call sites always use
-    ///   the default.
-    init(apiClient: APIClient? = nil) {
+    /// Dependencies default to the app's shared networking and sync services.
+    init(
+        apiClient: APIClient? = nil,
+        postConsentSync: @escaping @MainActor () async -> Void = { await SyncService.shared.syncAll() }
+    ) {
         self.apiClient = apiClient ?? .shared
+        self.postConsentSync = postConsentSync
         checkAuthStatus(initial: true)
         setupSessionInvalidationObserver()
         APIClient.setTokenRefresher(self)
@@ -191,6 +606,7 @@ final class AuthService: TokenRefreshing {
     private func checkAuthStatus(initial: Bool) {
         guard !isLoggingOut else { return }
         let generation = sessionGeneration
+        let context = requestContext()
         Task {
             guard generation == sessionGeneration else { return }
             defer { if initial && isRestoringInitialSession { isRestoringInitialSession = false } }
@@ -251,14 +667,12 @@ final class AuthService: TokenRefreshing {
                         try? keychainService.clearTokens()
                         return
                     }
-                    // Offline or server-side failure — keep the tokens. Stay signed in only
-                    // if the cached access token has not actually expired yet.
-                    do {
-                        if try keychainService.isTokenExpired() { return }
-                    } catch {
-                        errorMessage = "Unable to access saved credentials. Your session has been preserved."
-                        return
-                    }
+                    // A transient failure is not a sign-out, even with an expired
+                    // access token. Consent remains closed until it can be checked.
+                    handleRejectedRefresh(
+                        error, context: context,
+                        staleAccessToken: try? keychainService.getAccessToken()
+                    )
                 }
             }
             
@@ -266,7 +680,7 @@ final class AuthService: TokenRefreshing {
             finishAuthentication(replacingSession: false)
             if initial && isRestoringInitialSession { isRestoringInitialSession = false }
             // Fetch current user from API
-            await fetchCurrentUser()
+            await refreshLegalConsent()
             #if DEBUG
             LaunchTimer.mark("checkAuthStatus() — complete")
             #endif
@@ -279,7 +693,9 @@ final class AuthService: TokenRefreshing {
         let generation = sessionGeneration
         do {
             let user = try await Self.$profileRequestGeneration.withValue(generation) {
-                try await apiClient.getCurrentUser()
+                try await APIClient.$originatingSession.withValue(generation) {
+                    try await apiClient.getCurrentUser()
+                }
             }
             guard generation == sessionGeneration else { return }
             self.currentUser = user
@@ -298,6 +714,9 @@ final class AuthService: TokenRefreshing {
         }
     }
     
+}
+
+extension AuthService {
     // MARK: - OAuth Login
     
     /// Start OAuth login flow via in-app browser (ASWebAuthenticationSession)
@@ -648,26 +1067,6 @@ final class AuthService: TokenRefreshing {
     }
     
     // MARK: - Token Exchange
-
-    /// Tracks an in-flight authorization-code exchange so a duplicate OAuth
-    /// callback for the *same* code is coalesced into the original request
-    /// instead of firing a second token exchange. This guards against the
-    /// custom-scheme redirect being delivered to the app twice — once via
-    /// `ASWebAuthenticationSession`'s completion handler and once via
-    /// `onOpenURL` — which previously caused two concurrent requests for the
-    /// same single-use authorization code and an iOS "Token Exchange Failed"
-    /// error (the server now also rejects this as a safety net, but
-    /// de-duplicating here avoids the spurious failure altogether).
-    @ObservationIgnored private var inFlightCodeExchange: (id: UUID, code: String, task: Task<Void, Error>)?
-
-    /// The most recent authorization code that was exchanged successfully.
-    /// The in-flight guard above only covers duplicates that overlap the
-    /// original request; a duplicate callback delivered *after* the exchange
-    /// finished would otherwise start a fresh exchange, fail on the already
-    /// cleared PKCE verifier, and surface a login error to a user who is in
-    /// fact signed in. Remembering the last completed code makes the late
-    /// duplicate a no-op.
-    @ObservationIgnored private var lastCompletedCodeExchange: String?
 }
 
 extension AuthService {
@@ -750,7 +1149,7 @@ extension AuthService {
         lastCompletedCodeExchange = code
         currentUser = tokenResponse.user
         finishAuthentication()
-        await fetchCurrentUser()
+        await refreshLegalConsent()
         Log.auth.notice("OAuth sign-in completed")
     }
     
@@ -808,7 +1207,7 @@ extension AuthService {
             
             currentUser = tokenResponse.user
             finishAuthentication()
-            await fetchCurrentUser()
+            await refreshLegalConsent()
             Log.auth.notice("Verification auto-login completed")
             
         } catch {

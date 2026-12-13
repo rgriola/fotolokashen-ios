@@ -2,8 +2,58 @@
 import XCTest
 
 /// Verifies upload endpoint errors and upload-state cleanup using an injected session.
+/// Shares APIClient registration and URLProtocolStub; run with parallel testing disabled.
 @MainActor
 final class PhotoUploadServiceTests: XCTestCase {
+    private var tokenRefresher: TestTokenRefresher!
+
+    override func setUp() async throws {
+        try await super.setUp()
+        // Retain the authenticated, consent-allowed context: APIClient's hook is weak.
+        tokenRefresher = TestTokenRefresher()
+        APIClient.setTokenRefresher(tokenRefresher)
+        URLProtocolStub.reset()
+    }
+
+    override func tearDown() async throws {
+        APIClient.setTokenRefresher(nil)
+        tokenRefresher = nil
+        URLProtocolStub.reset()
+        try await super.tearDown()
+    }
+
+    func testClosedConsentGateRejectsUploadBeforeReadingTokenOrSendingRequest() async {
+        tokenRefresher.consentDenied = true
+        let context = APIClient.currentRequestContext()
+        XCTAssertNotNil(context)
+        XCTAssertTrue(APIClient.sessionIsCurrent(context))
+        XCTAssertFalse(APIClient.protectedWorkAllowed(context))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [URLProtocolStub.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        var tokenReadCount = 0
+        let service = PhotoUploadService(uploadSession: session, accessTokenProvider: {
+            tokenReadCount += 1
+            return "test-token"
+        })
+
+        do {
+            _ = try await service.uploadCompressedPhoto(
+                data: Data([0xFF, 0xD8, 0xFF]), locationId: 1, location: nil, exifMetadata: nil
+            )
+            XCTFail("Expected the closed consent gate to reject the upload")
+        } catch LegalConsentError.unavailable {
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        XCTAssertEqual(tokenReadCount, 0)
+        XCTAssertEqual(URLProtocolStub.requestCount, 0)
+        XCTAssertFalse(service.isUploading)
+        XCTAssertEqual(service.uploadProgress, 0)
+    }
+
     func testPlainText413ReportsFileTooLarge() async {
         await assertUploadError(
             status: 413, body: "Request Entity Too Large",

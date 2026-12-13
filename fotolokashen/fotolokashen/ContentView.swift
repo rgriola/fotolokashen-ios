@@ -8,21 +8,9 @@ extension Notification.Name {
 }
 
 struct ContentView: View {
-    @Environment(AuthService.self) private var authService
-    
     var body: some View {
-        Group {
-            if authService.isRestoringInitialSession {
-                SessionRestorationView()
-            } else if authService.isAuthenticated {
-                LoggedInView()
-            } else {
-                NavigationStack {
-                    LoginView()
-                }
-            }
-        }
-        .errorPresenter()
+        AppRootView()
+            .errorPresenter()
     }
 }
 
@@ -40,13 +28,15 @@ struct LoginView: View {
     @Environment(AuthService.self) private var authService
     @Environment(DeepLinkManager.self) private var deepLinkManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    var hasDeletionFailure = false
 
     // Native UI states for auth flow feedback
     @State private var showAwaitingVerification = false
     @State private var showAwaitingPasswordReset = false
     @State private var showAccountExistsAlert = false
     @State private var showPasswordResetComplete = false
-    @State private var pendingLoginTask: Task<Void, Never>?
+    @State private var loginSheetInFlight = false
+    @State private var pendingLoginAfterAlert = false
     @AccessibilityFocusState private var loginErrorFocused: Bool
 
     var body: some View {
@@ -89,43 +79,47 @@ struct LoginView: View {
                 authService.startLogin()
             }
         }
-        // Registration success — panel closed, show native "Check Your Email"
-        .onChange(of: authService.awaitingVerification) { _, awaiting in
-            if awaiting {
+        // Consume one notice at a time, leaving the others pending while the
+        // root deletion alert or another login notice is presented.
+        .onChange(of: loginNoticeKey, initial: true) { _, key in
+            guard !key.blocked, !key.presenting else { return }
+            if key.awaitingVerification {
                 authService.awaitingVerification = false
+                loginSheetInFlight = true
                 showAwaitingVerification = true
-            }
-        }
-        // Forgot password submitted — panel closed, show native "Check Your Email"
-        .onChange(of: authService.awaitingPasswordReset) { _, awaiting in
-            if awaiting {
+            } else if key.awaitingPasswordReset {
                 authService.awaitingPasswordReset = false
+                loginSheetInFlight = true
                 showAwaitingPasswordReset = true
-            }
-        }
-        // Password reset completed via deep link from Safari
-        .onChange(of: deepLinkManager.passwordResetComplete, initial: true) { _, complete in
-            if complete {
+            } else if key.passwordResetComplete {
                 deepLinkManager.passwordResetComplete = false
                 showPasswordResetComplete = true
-            }
-        }
-        // Account already exists — auth-redirect with reason
-        .onChange(of: authService.errorMessage) { _, message in
-            if message == "You already have an account. Please log in." {
+            } else if key.accountExists {
                 authService.errorMessage = nil
                 showAccountExistsAlert = true
             }
         }
-        .task(id: authService.errorMessage) {
+        .task(id: canStartPendingLogin) {
+            guard canStartPendingLogin else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(300))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, canStartPendingLogin else { return }
+            pendingLoginAfterAlert = false
+            authService.startLogin()
+        }
+        .task(id: LoginErrorFocusKey(message: authService.errorMessage, blocked: hasDeletionFailure)) {
+            guard !hasDeletionFailure else { return }
             guard authService.errorMessage != nil,
                   authService.errorMessage != "You already have an account. Please log in." else { return }
             await Task.yield()
-            guard !Task.isCancelled, authService.errorMessage != nil else { return }
+            guard !Task.isCancelled, !hasDeletionFailure, authService.errorMessage != nil else { return }
             loginErrorFocused = true
         }
         // MARK: - Native Sheets & Alerts
-        .sheet(isPresented: $showAwaitingVerification) {
+        .sheet(isPresented: $showAwaitingVerification, onDismiss: { loginSheetInFlight = false }) {
             CheckEmailSheet(
                 title: "Check Your Email",
                 message: "We sent a verification link to your email address. Tap the link to verify your account, then you'll be logged in automatically.",
@@ -135,7 +129,7 @@ struct LoginView: View {
             )
             .presentationDetents([.medium])
         }
-        .sheet(isPresented: $showAwaitingPasswordReset) {
+        .sheet(isPresented: $showAwaitingPasswordReset, onDismiss: { loginSheetInFlight = false }) {
             CheckEmailSheet(
                 title: "Check Your Email",
                 message: "If an account exists with that email, you'll receive a password reset link. The link expires in 15 minutes.",
@@ -160,15 +154,42 @@ struct LoginView: View {
         } message: {
             Text("Your password has been updated successfully. Please log in with your new password.")
         }
-        .onDisappear {
-            pendingLoginTask?.cancel()
-        }
     }
 
     // Keep a tokenless verification pending until the browser login can actually start.
     private var canHandleVerification: Bool {
-        deepLinkManager.emailVerified &&
+        !hasDeletionFailure && deepLinkManager.emailVerified &&
             (deepLinkManager.autoLoginToken != nil || authService.canStartInteractiveAuth)
+    }
+
+    private var canStartPendingLogin: Bool {
+        pendingLoginAfterAlert && !hasDeletionFailure && authService.canStartInteractiveAuth
+    }
+
+    private struct LoginNoticeKey: Equatable {
+        let blocked: Bool
+        let presenting: Bool
+        let awaitingVerification: Bool
+        let awaitingPasswordReset: Bool
+        let passwordResetComplete: Bool
+        let accountExists: Bool
+    }
+
+    private var loginNoticeKey: LoginNoticeKey {
+        LoginNoticeKey(
+            blocked: hasDeletionFailure || pendingLoginAfterAlert,
+            presenting: loginSheetInFlight || showAwaitingVerification || showAwaitingPasswordReset ||
+                showAccountExistsAlert || showPasswordResetComplete,
+            awaitingVerification: authService.awaitingVerification,
+            awaitingPasswordReset: authService.awaitingPasswordReset,
+            passwordResetComplete: deepLinkManager.passwordResetComplete,
+            accountExists: authService.errorMessage == "You already have an account. Please log in."
+        )
+    }
+
+    private struct LoginErrorFocusKey: Equatable {
+        let message: String?
+        let blocked: Bool
     }
 
     private var loginContent: some View {
@@ -313,16 +334,7 @@ struct LoginView: View {
     }
 
     private func startLoginAfterAlertDismisses() {
-        pendingLoginTask?.cancel()
-        pendingLoginTask = Task { @MainActor in
-            do {
-                try await Task.sleep(for: .milliseconds(300))
-            } catch {
-                return
-            }
-            authService.startLogin()
-            pendingLoginTask = nil
-        }
+        pendingLoginAfterAlert = true
     }
 }
 
@@ -391,6 +403,7 @@ private struct CheckEmailSheet: View {
 // MARK: - Logged In View
 
 struct LoggedInView: View {
+    @Environment(AuthService.self) private var authService
     private let locationStore = LocationStore.shared
     @Environment(DeepLinkManager.self) private var deepLinkManager
     @Environment(ShareMapFlow.self) private var shareMap
@@ -532,15 +545,22 @@ struct LoggedInView: View {
             selectedTab = 1
         }
         // Deep link navigation
-        .onChange(of: deepLinkManager.pendingLocationId) { _, locationId in
-            guard let locationId else { return }
-            Task {
-                if let location = await deepLinkManager.resolveLocation(id: locationId) {
-                    deepLinkLocation = location
-                    showDeepLinkDetail = true
-                }
-                deepLinkManager.clearPendingNavigation()
+        .task(id: deepLinkManager.pendingLocationId) {
+            guard let locationId = deepLinkManager.pendingLocationId,
+                  authService.legalConsentState == .allowed,
+                  !authService.isLoggingOut else { return }
+            let generation = authService.sessionGeneration
+            let location = await deepLinkManager.resolveLocation(id: locationId)
+            guard !Task.isCancelled, authService.isAuthenticated,
+                  authService.legalConsentState == .allowed,
+                  !authService.isLoggingOut,
+                  generation == authService.sessionGeneration,
+                  deepLinkManager.pendingLocationId == locationId else { return }
+            if let location {
+                deepLinkLocation = location
+                showDeepLinkDetail = true
             }
+            deepLinkManager.clearPendingNavigation()
         }
         .sheet(isPresented: $showDeepLinkDetail) {
             if let location = deepLinkLocation {

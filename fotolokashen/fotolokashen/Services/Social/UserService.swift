@@ -20,8 +20,14 @@ final class UserService {
 
     // MARK: - Properties
 
-    private let apiClient = APIClient.shared
+    private let apiClient: APIClient
     private let config = ConfigLoader.shared
+    private let session: URLSession
+
+    init(apiClient: APIClient = .shared, session: URLSession = .shared) {
+        self.apiClient = apiClient
+        self.session = session
+    }
 
     // MARK: - Profile
 
@@ -144,12 +150,23 @@ final class UserService {
 
     /// Permanently delete the authenticated user's account via DELETE /api/auth/delete-account
     /// Server deletes all user data (locations, photos, follows, sessions)
-    func deleteAccount() async throws {
+    func deleteAccount(context: AuthRequestContext? = nil) async throws {
         isLoading = true
         defer { isLoading = false }
 
         do {
-            let _: SuccessResponse = try await apiClient.delete("/api/auth/delete-account")
+            if let context {
+                // A stale destructive action must never refresh or retry with a
+                // replacement session. A 401 requires signing in again.
+                let _: SuccessResponse = try await APIClient.$originatingRequestContext.withValue(context) {
+                    try await apiClient.request(
+                        path: "/api/auth/delete-account", method: "DELETE",
+                        body: nil as String?, allowRetry: false
+                    )
+                }
+            } else {
+                let _: SuccessResponse = try await apiClient.delete("/api/auth/delete-account")
+            }
 
             #if DEBUG
             if config.enableDebugLogging {
@@ -290,7 +307,7 @@ final class UserService {
         let responseData: Data
         let response: URLResponse
         do {
-            (responseData, response) = try await URLSession.shared.data(for: request)
+            (responseData, response) = try await session.data(for: request)
         } catch {
             try validateUploadContext(context)
             throw error

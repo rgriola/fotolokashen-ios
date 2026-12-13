@@ -21,6 +21,7 @@ actor PhotoUploadQueue {
         let caption: String?
         let exif: EXIFMetadata?
         let attempts: Int
+        let authContext: AuthRequestContext?
 
         static func == (lhs: Job, rhs: Job) -> Bool { lhs.id == rhs.id }
     }
@@ -120,13 +121,19 @@ actor PhotoUploadQueue {
         locationId: Int,
         caption: String?,
         exif: EXIFMetadata?
-    ) {
+    ) async {
+        let context = await APIClient.currentRequestContext()
+        guard await APIClient.protectedWorkAllowed(context) else {
+            emit(.failed(jobId: jobId, reason: LegalConsentError.unavailable.localizedDescription, retryable: false))
+            return
+        }
         let job = Job(
             id: jobId,
             locationId: locationId,
             caption: caption,
             exif: exif,
-            attempts: 0
+            attempts: 0,
+            authContext: context
         )
         pending.append((job, compressedData))
         emit(.enqueued(jobId: jobId))
@@ -184,6 +191,9 @@ actor PhotoUploadQueue {
     private func run(job: Job, data: Data) async {
         do {
             try Task.checkCancellation()
+            if !(await APIClient.protectedWorkAllowed(job.authContext)) {
+                throw LegalConsentError.unavailable
+            }
 
             // Phase 1d: skip the Data → UIImage → re-compress round-trip.
             // We already have valid compressed JPEG bytes from
@@ -197,15 +207,19 @@ actor PhotoUploadQueue {
 
             emit(.progress(jobId: job.id, fraction: 0.1))
 
-            let photo = try await uploader.uploadCompressedPhoto(
-                data: data,
-                filename: "photo_\(job.id.uuidString).jpg",
-                locationId: job.locationId,
-                location: location,
-                caption: job.caption,
-                exifMetadata: job.exif
-            )
+            let photo = try await APIClient.$originatingRequestContext.withValue(job.authContext) {
+                try await uploader.uploadCompressedPhoto(
+                    data: data,
+                    filename: "photo_\(job.id.uuidString).jpg",
+                    locationId: job.locationId,
+                    location: location,
+                    caption: job.caption,
+                    exifMetadata: job.exif
+                )
+            }
 
+            try Task.checkCancellation()
+            guard await APIClient.protectedWorkAllowed(job.authContext) else { throw CancellationError() }
             emit(.progress(jobId: job.id, fraction: 1.0))
             emit(.completed(jobId: job.id, photo: photo))
             finishJob(job.id)
@@ -213,6 +227,12 @@ actor PhotoUploadQueue {
             emit(.cancelled(jobId: job.id))
             finishJob(job.id)
         } catch {
+            let stillAllowed = await APIClient.protectedWorkAllowed(job.authContext)
+            if Task.isCancelled || !stillAllowed {
+                emit(.cancelled(jobId: job.id))
+                finishJob(job.id)
+                return
+            }
             if let apiError = error as? APIError,
                case .rateLimited = apiError {
                 emit(.failed(jobId: job.id, reason: error.localizedDescription, retryable: true))
@@ -231,12 +251,18 @@ actor PhotoUploadQueue {
                 }
                 #endif
                 try? await Task.sleep(nanoseconds: backoff)
+                guard !Task.isCancelled, await APIClient.protectedWorkAllowed(job.authContext) else {
+                    emit(.cancelled(jobId: job.id))
+                    finishJob(job.id)
+                    return
+                }
                 let retried = Job(
                     id: job.id,
                     locationId: job.locationId,
                     caption: job.caption,
                     exif: job.exif,
-                    attempts: nextAttempts
+                    attempts: nextAttempts,
+                    authContext: job.authContext
                 )
                 running.removeValue(forKey: job.id)
                 pending.insert((retried, data), at: 0)
@@ -255,6 +281,7 @@ actor PhotoUploadQueue {
 
     /// URL/network errors are retryable. Auth/validation errors are not.
     private func isRetryable(error: Error) -> Bool {
+        if error is LegalConsentError { return false }
         if let urlError = error as? URLError {
             switch urlError.code {
             case .timedOut, .networkConnectionLost, .notConnectedToInternet,

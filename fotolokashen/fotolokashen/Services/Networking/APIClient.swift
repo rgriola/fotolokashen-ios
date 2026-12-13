@@ -7,7 +7,6 @@ import OSLog
 struct TaskTimeoutError: LocalizedError {
     var errorDescription: String? { "The request timed out. Please check your connection and try again." }
 }
-
 /// Races `operation` against a timer so a hung await (e.g. a `URLSession` task
 /// left dangling by the OS after app suspension, which never fires its own
 /// `timeoutIntervalForRequest`/`timeoutIntervalForResource`) can never block
@@ -48,11 +47,18 @@ protocol TokenRefreshing: AnyObject {
     ///   unknown. Lets the refresher skip the exchange when the token has already been
     ///   rotated by someone else.
     func refreshAccessTokenForRetry(staleAccessToken: String?) async throws
+    func requestContext() -> AuthRequestContext
+    func isCurrentSession(_ context: AuthRequestContext) -> Bool
+    func requireLegalConsent(for context: AuthRequestContext)
+    func isProtectedWorkAllowed(_ context: AuthRequestContext) -> Bool
+    func handleRejectedRefresh(_ error: Error, context: AuthRequestContext, staleAccessToken: String?)
 }
 
 /// Network client for making API requests to fotolokashen backend.
 /// Nonisolated and immutable so requests and JSON decoding run off the main actor.
 nonisolated final class APIClient: Sendable {
+    @TaskLocal static var originatingSession: UUID?
+    @TaskLocal static var originatingRequestContext: AuthRequestContext?
     
     // MARK: - Singleton
     
@@ -70,29 +76,41 @@ nonisolated final class APIClient: Sendable {
         tokenRefresher = refresher
     }
 
-    /// Attempt one token refresh. Returns false when there is no refresher registered
-    /// or the refresh failed, in which case the 401 stands.
+    /// Attempt one token refresh, propagating transient failures to the caller.
     @MainActor
-    private static func attemptTokenRefresh(staleAccessToken: String?) async -> Bool {
-        guard let refresher = tokenRefresher else { return false }
+    static func refreshForRetry(staleAccessToken: String?, context: AuthRequestContext?) async throws {
+        guard let context, let refresher = tokenRefresher,
+              refresher.isCurrentSession(context) else { throw CancellationError() }
         do {
             try await refresher.refreshAccessTokenForRetry(staleAccessToken: staleAccessToken)
-            return true
         } catch {
-            #if DEBUG
-            dlog("APIClient", "Token refresh for retry failed")
-            #endif
-            return false
+            refresher.handleRejectedRefresh(error, context: context, staleAccessToken: staleAccessToken)
+            guard refresher.isCurrentSession(context) else { throw CancellationError() }
+            throw error
         }
+        guard refresher.isCurrentSession(context) else { throw CancellationError() }
     }
 
-    /// Posted on the main actor: observers drive UI (logout) off this notification.
-    private static func notifySessionInvalidated() async {
-        await MainActor.run {
-            NotificationCenter.default.post(name: .authSessionInvalidated, object: nil)
-        }
+    @MainActor static func currentRequestContext() -> AuthRequestContext? {
+        tokenRefresher?.requestContext()
     }
-    
+
+    @MainActor static func protectedWorkAllowed(_ context: AuthRequestContext?) -> Bool {
+        guard let context, let refresher = tokenRefresher else { return false }
+        return refresher.isProtectedWorkAllowed(context)
+    }
+
+    @MainActor static func reportConsentRequired(_ context: AuthRequestContext?) {
+        guard let context else { return }
+        tokenRefresher?.requireLegalConsent(for: context)
+    }
+
+    @MainActor static func sessionIsCurrent(_ context: AuthRequestContext?) -> Bool {
+        guard let context else { return false }
+        guard let refresher = tokenRefresher else { return false }
+        return refresher.isCurrentSession(context)
+    }
+
     // MARK: - Properties
     
     private let baseURL: URL
@@ -233,25 +251,36 @@ nonisolated final class APIClient: Sendable {
         try await request(path: path, method: "DELETE", body: body, authenticated: authenticated)
     }
 
-    // MARK: - User API
-
-    /// Get the current authenticated user via /api/v1/users/me
-    func getCurrentUser() async throws -> User {
-        let response: V1MeResponse = try await get("/api/v1/users/me", authenticated: true)
-        return response.user
-    }
-    
     // MARK: - Core Request Method
     
     @concurrent
-    private func request<T: Decodable & Sendable, B: Encodable & Sendable>(
+    func request<T: Decodable & Sendable, B: Encodable & Sendable>(
         path: String,
         method: String,
         body: B? = nil as String?,
         authenticated: Bool = true,
         allowRetry: Bool = true,
-        useTransientSession: Bool = false
+        useTransientSession: Bool = false,
+        requestContext: AuthRequestContext? = nil,
+        isConsentProbe: Bool = false
     ) async throws -> T {
+        let context = await Self.resolveRequestContext(
+            authenticated: authenticated,
+            explicit: requestContext,
+            originating: Self.originatingRequestContext
+        )
+        try await Self.validateSession(
+            authenticated: authenticated,
+            originatingSession: Self.originatingSession,
+            context: context
+        )
+        let requiresConsent = Self.requiresConsent(
+            authenticated: authenticated,
+            method: method,
+            path: path,
+            isConsentProbe: isConsentProbe
+        )
+        try await Self.validateConsent(requiresConsent, context: context)
         // Build URL using string concatenation to preserve query parameters
         // (appendingPathComponent percent-encodes ? and & characters, breaking query strings)
         let baseString = baseURL.absoluteString.hasSuffix("/")
@@ -281,6 +310,8 @@ nonisolated final class APIClient: Sendable {
         } else {
             accessToken = authenticated ? try await Self.readAccessToken() : nil
         }
+        try await Self.validateSession(authenticated: authenticated, originatingSession: nil, context: context)
+        try await Self.validateConsent(requiresConsent, context: context)
         var request = prepareRequest(
             url: url,
             method: method,
@@ -293,16 +324,47 @@ nonisolated final class APIClient: Sendable {
             request.setValue("no-store, no-cache", forHTTPHeaderField: "Cache-Control")
             request.setValue("no-cache", forHTTPHeaderField: "Pragma")
         }
+        if authenticated {
+            // A cached profile/probe must never authorize protected work.
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+        }
         
-        // Make request
+        let startedAt: ContinuousClock.Instant?
         #if DEBUG
-        let started = ContinuousClock.now
+        startedAt = ContinuousClock.now
+        #else
+        startedAt = nil
         #endif
-        var data: Data
-        let response: URLResponse
+        let (data, response) = try await sendRequest(request, useTransientSession: useTransientSession)
+        let options = APIRequestOptions(
+            path: path,
+            method: method,
+            body: body,
+            authenticated: authenticated,
+            allowRetry: allowRetry,
+            useTransientSession: useTransientSession,
+            requestContext: context,
+            isConsentProbe: isConsentProbe,
+            requiresConsent: requiresConsent
+        )
+        return try await handleResponse(
+            data: data,
+            response: response,
+            request: request,
+            startedAt: startedAt,
+            options: options
+        )
+    }
+
+    @concurrent
+    private func sendRequest(
+        _ request: URLRequest,
+        useTransientSession: Bool
+    ) async throws -> (Data, URLResponse) {
         do {
             let requestSession = useTransientSession ? transientSession : session
-            (data, response) = try await requestSession.data(for: request)
+            return try await requestSession.data(for: request)
         } catch {
             if Log.failure(error) == .cancelled {
                 Log.debug("Request cancelled", logger: Log.network)
@@ -311,64 +373,55 @@ nonisolated final class APIClient: Sendable {
             }
             if useTransientSession {
                 if error is CancellationError { throw CancellationError() }
-                // URLError.userInfo may contain the bearer URL; never propagate it.
                 throw URLError((error as? URLError)?.code ?? .unknown)
             }
             throw error
         }
-        defer {
-            // Best-effort clearing of the raw response buffer; decoded DTOs remain transient.
-            if useTransientSession {
-                data.resetBytes(in: data.startIndex..<data.endIndex)
-            }
-        }
-
-        // Validate response
-        let httpResponse = try validateResponse(response)
-        #if DEBUG
-        if Log.debugEnabled {
-            let elapsed = started.duration(to: .now)
-            Log.network.debug("Request completed; status=\(httpResponse.statusCode, privacy: .public); duration=\(elapsed, privacy: .public)")
-        }
-        #endif
-        if httpResponse.statusCode >= 400 {
-            Log.network.error("HTTP request rejected; status=\(httpResponse.statusCode, privacy: .public)")
-        }
-
-        // A 401 on an authenticated request is far more often a stale access token than a
-        // dead session. Refresh once and retry before tearing the user's session down —
-        // logging out on the first 401 turns any transient server-side auth blip into a logout.
-        if httpResponse.statusCode == 401 && authenticated {
-            // Which token this attempt actually sent. If it has since been rotated by another
-            // request, the refresher skips the exchange and we just retry with the current one —
-            // otherwise N staggered 401s would trigger N sequential refreshes.
-            let sentAccessToken = request.value(forHTTPHeaderField: "Authorization")
-                .flatMap { $0.hasPrefix("Bearer ") ? String($0.dropFirst(7)) : nil }
-
-            if allowRetry, await Self.attemptTokenRefresh(staleAccessToken: sentAccessToken) {
-                return try await self.request(
-                    path: path,
-                    method: method,
-                    body: body,
-                    authenticated: authenticated,
-                    allowRetry: false,
-                    useTransientSession: useTransientSession
-                )
-            }
-            await Self.notifySessionInvalidated()
-            Log.auth.notice("Session invalidated after unauthorized request")
-            throw APIError.unauthorized
-        }
-
-        // Handle status code and decode
-        return try handleStatusCode(
-            httpResponse.statusCode,
-            data: data,
-            retryAfter: httpResponse.value(forHTTPHeaderField: "Retry-After"),
-            redactErrorDetails: useTransientSession
-        )
     }
-    
+
+    @MainActor
+    private static func resolveRequestContext(
+        authenticated: Bool,
+        explicit: AuthRequestContext?,
+        originating: AuthRequestContext?
+    ) -> AuthRequestContext? {
+        guard authenticated else { return nil }
+        return explicit ?? originating ?? tokenRefresher?.requestContext()
+    }
+
+    private static func requiresConsent(
+        authenticated: Bool,
+        method: String,
+        path: String,
+        isConsentProbe: Bool
+    ) -> Bool {
+        guard authenticated, !isConsentProbe else { return false }
+        let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
+        return !(method == "GET" && normalizedPath == "/api/v1/users/me")
+            && !(method == "POST" && normalizedPath == "/api/onboarding/accept-terms")
+            && !(method == "DELETE" && normalizedPath == "/api/auth/delete-account")
+    }
+
+    @MainActor
+    static func validateSession(
+        authenticated: Bool,
+        originatingSession: UUID?,
+        context: AuthRequestContext?
+    ) throws {
+        guard authenticated else { return }
+        if let originatingSession, context?.session != originatingSession {
+            throw CancellationError()
+        }
+        guard sessionIsCurrent(context) else { throw CancellationError() }
+    }
+
+    @MainActor
+    static func validateConsent(_ required: Bool, context: AuthRequestContext?) throws {
+        guard !required || protectedWorkAllowed(context) else {
+            throw LegalConsentError.unavailable
+        }
+    }
+
     // MARK: - Private Helpers
     
     /// Prepare URLRequest with method and headers
@@ -416,7 +469,7 @@ nonisolated final class APIClient: Sendable {
     }
     
     /// Validate and extract HTTPURLResponse
-    private func validateResponse(_ response: URLResponse) throws -> HTTPURLResponse {
+    func validateResponse(_ response: URLResponse) throws -> HTTPURLResponse {
         guard let httpResponse = response as? HTTPURLResponse else {
             Log.network.error("Non-HTTP response rejected")
             throw APIError.invalidResponse
@@ -432,7 +485,7 @@ nonisolated final class APIClient: Sendable {
     }
     
     /// Handle HTTP status codes and decode response
-    private func handleStatusCode<T: Decodable>(
+    func handleStatusCode<T: Decodable>(
         _ statusCode: Int,
         data: Data,
         retryAfter: String?,
@@ -473,9 +526,11 @@ nonisolated final class APIClient: Sendable {
             throw APIError.rateLimited(
                 retryNotBefore: APIError.retryNotBefore(from: retryAfter)
             )
-            
+
         default:
-            if !redactErrorDetails, let errorResponse = try? decoder.decode(ErrorResponse.self, from: data) {
+            // A server failure must never masquerade as an invalid OAuth grant.
+            if !(500...599).contains(statusCode), !redactErrorDetails,
+               let errorResponse = try? decoder.decode(ErrorResponse.self, from: data) {
                 throw APIError.apiError(errorResponse.error, errorResponse.code)
             }
             throw APIError.unknownError(statusCode)
@@ -507,86 +562,5 @@ private nonisolated final class TransientSessionDelegate: NSObject, URLSessionTa
                 ? .performDefaultHandling : .cancelAuthenticationChallenge,
             nil
         )
-    }
-}
-
-// MARK: - Error Response
-
-nonisolated struct ErrorResponse: Codable {
-    let error: String
-    let code: String?
-}
-
-// MARK: - Me Response (legacy /api/auth/me)
-
-nonisolated struct MeResponse: Codable {
-    let user: User
-}
-
-// MARK: - Success Response
-
-/// Generic success response for delete/update operations
-nonisolated struct SuccessResponse: Codable {
-    let success: Bool?
-    let message: String?
-}
-
-// MARK: - API Errors
-
-enum APIError: Error, LocalizedError {
-    case invalidResponse
-    case unauthorized
-    case forbidden
-    case notFound
-    case rateLimited(retryNotBefore: Date)
-    case decodingFailed(Error)
-    case apiError(String, String?)
-    case unknownError(Int)
-    
-    var errorDescription: String? {
-        switch self {
-        case .invalidResponse:
-            return "Invalid response from server"
-        case .unauthorized:
-            return "Authentication required. Please log in again."
-        case .forbidden:
-            return "You don't have permission to access this resource"
-        case .notFound:
-            return "Resource not found"
-        case .rateLimited(let retryNotBefore):
-            let seconds = max(1, Int(ceil(retryNotBefore.timeIntervalSinceNow)))
-            if seconds >= 60 {
-                let minutes = Int(ceil(Double(seconds) / 60))
-                return "Too many requests. Try again in \(minutes) minute\(minutes == 1 ? "" : "s")."
-            }
-            return "Too many requests. Try again in \(seconds) second\(seconds == 1 ? "" : "s")."
-        case .decodingFailed(let error):
-            return "Failed to decode response: \(error.localizedDescription)"
-        case .apiError(let message, _):
-            return message
-        case .unknownError(let code):
-            return "Unknown error (\(code))"
-        }
-    }
-
-    static func retryNotBefore(from header: String?, now: Date = Date()) -> Date {
-        let fallback = now.addingTimeInterval(60)
-        guard let header = header?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !header.isEmpty else {
-            return fallback
-        }
-
-        if let seconds = TimeInterval(header), seconds >= 0 {
-            return now.addingTimeInterval(min(seconds, 7 * 24 * 60 * 60))
-        }
-
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-        guard let date = formatter.date(from: header), date > now else {
-            return fallback
-        }
-        return min(date, now.addingTimeInterval(7 * 24 * 60 * 60))
     }
 }

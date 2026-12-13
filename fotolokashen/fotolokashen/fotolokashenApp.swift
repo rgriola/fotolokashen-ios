@@ -78,13 +78,17 @@ struct FotolokashenApp: App {
 @MainActor
 struct AppRootView: View {
     @Environment(AuthService.self) private var authService
+    @Environment(NetworkMonitor.self) private var networkMonitor
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let deepLinkManager = DeepLinkManager.shared
     @State private var hasAppearedOnce = false
+    @State private var foregroundRevision = 0
     @State private var publicShare: PendingPublicShare?
+    @State private var publicShareSheetVisible = false
     @State private var shareMap = ShareMapFlow()
+    @State private var deletionFailure: ConsentDeletionFailure?
     @AccessibilityFocusState private var signInInstructionFocused: Bool
 
     var body: some View {
@@ -96,10 +100,18 @@ struct AppRootView: View {
             if authService.isRestoringInitialSession {
                 SessionRestorationView()
             } else if authService.isAuthenticated {
-                AuthenticatedRootView()
+                if canAccessProtectedContent && activeDeletionFailure == nil {
+                    AuthenticatedRootView()
+                        .id(authService.sessionGeneration)
+                } else {
+                    LegalConsentView(
+                        hasDeletionFailure: activeDeletionFailure != nil,
+                        reportDeletionFailure: reportDeletionFailure
+                    )
+                }
             } else {
                 NavigationStack {
-                    LoginView()
+                    LoginView(hasDeletionFailure: activeDeletionFailure != nil)
                         .environment(deepLinkManager)
                 }
             }
@@ -130,13 +142,24 @@ struct AppRootView: View {
         .onChange(of: deepLinkManager.pendingShareToken, initial: true) { _, _ in
             presentPendingPublicShare()
         }
+        .onChange(of: canAccessProtectedContent) { _, allowed in
+            if allowed { presentPendingPublicShare() }
+        }
+        .onChange(of: activeDeletionFailure != nil) { _, presented in
+            if !presented { presentPendingPublicShare() }
+        }
+        .onChange(of: authService.isRestoringInitialSession) { _, restoring in
+            if !restoring { presentPendingPublicShare() }
+        }
         .sheet(
             isPresented: Binding(
-                get: { publicShare != nil },
-                set: { if !$0 { publicShare = nil } }
+                get: { publicShare != nil && canPresentPublicShare },
+                set: { if !$0 && canPresentPublicShare { publicShare = nil } }
             ),
             onDismiss: {
+                publicShareSheetVisible = false
                 if publicShare == nil { shareMap.sheetDidDismiss() }
+                presentPendingPublicShare()
             }
         ) {
             NavigationStack {
@@ -163,6 +186,7 @@ struct AppRootView: View {
                                 .keyboardShortcut(.cancelAction)
                             }
                         }
+                        .onAppear { publicShareSheetVisible = true }
                 }
             }
         }
@@ -174,7 +198,23 @@ struct AppRootView: View {
             if old.signedIn && (!new.signedIn || old.generation != new.generation) {
                 shareMap.cancel()
                 publicShare = nil
+                deepLinkManager.clearPendingNavigation()
+                deepLinkManager.clearPendingShare()
             }
+        }
+        .onChange(of: authService.authenticationIdentity) { _, identity in
+            if deletionFailure?.authenticationIdentity != identity {
+                deletionFailure = nil
+            }
+        }
+        .task(id: consentRefreshKey) {
+            guard hasSignedInSession, !authService.isLoggingOut else { return }
+            await authService.refreshLegalConsent()
+        }
+        .task(id: protectedWorkKey) {
+            guard canAccessProtectedContent, scenePhase == .active,
+                  networkMonitor.isConnected else { return }
+            await SyncService.shared.syncAll()
         }
         .task(id: showShareSignInInstruction) {
             guard showShareSignInInstruction else { return }
@@ -184,10 +224,10 @@ struct AppRootView: View {
         }
         .task(id: resolutionKey) {
             guard let id = shareMap.intent?.id, shareMap.intent?.sheetDismissed == true,
-                  hasSignedInSession, !authService.isLoggingOut else { return }
+                  canAccessProtectedContent, scenePhase == .active else { return }
             let generation = authService.sessionGeneration
             await shareMap.resolve(id: id) {
-                hasSignedInSession && !authService.isLoggingOut &&
+                canAccessProtectedContent && scenePhase == .active &&
                     authService.sessionGeneration == generation
             }
         }
@@ -208,16 +248,25 @@ struct AppRootView: View {
             }
         }
         .alert(
-            shareMap.failure?.title ?? "Shared Location",
+            rootAlert?.title ?? "",
             isPresented: Binding(
-                get: { shareMap.failure != nil },
-                set: { if !$0 { shareMap.failure = nil } }
+                get: { rootAlert != nil },
+                // Only the explicit OK acknowledges a notice. A scene or
+                // presentation transition must not silently consume it.
+                set: { _ in }
             ),
-            presenting: shareMap.failure
-        ) { _ in
-            Button("OK", role: .cancel) {}
-        } message: { failure in
-            Text(failure.message)
+            presenting: rootAlert
+        ) { alert in
+            Button("OK") {
+                switch alert {
+                case .deletion(let failure):
+                    if deletionFailure?.id == failure.id { deletionFailure = nil }
+                case .share(let failure):
+                    if shareMap.failure == failure { shareMap.failure = nil }
+                }
+            }
+        } message: { alert in
+            Text(alert.message)
         }
         .onOpenURL { url in
             if !handleDeepLink(url) {
@@ -232,7 +281,7 @@ struct AppRootView: View {
             guard let url = activity.webpageURL else { return }
             _ = handleDeepLink(url)
         }
-        .onChange(of: scenePhase) { _, newPhase in
+        .onChange(of: scenePhase, initial: true) { _, newPhase in
             if newPhase == .active {
                 if let pin = shareMap.pin {
                     shareMap.removeExpiredPin(id: pin.id)
@@ -249,16 +298,67 @@ struct AppRootView: View {
                 #if DEBUG
                 LaunchTimer.mark("Scene became active (from background) — re-checking auth")
                 #endif
-                authService.checkAuthStatus()
-                Task {
-                    await SyncService.shared.syncAll()
+                if hasSignedInSession, !authService.isLoggingOut {
+                    // Close the gate synchronously, before either async refresh or
+                    // any protected foreground task can start.
+                    authService.prepareForForegroundConsentCheck()
+                    foregroundRevision += 1
                 }
+                authService.checkAuthStatus()
             }
         }
     }
 
     private var hasSignedInSession: Bool {
         !authService.isRestoringInitialSession && authService.isAuthenticated
+    }
+
+    private var canAccessProtectedContent: Bool {
+        hasSignedInSession && !authService.isLoggingOut &&
+            !authService.accountActionInProgress &&
+            authService.legalConsentState == .allowed
+    }
+
+    private var canPresentPublicShare: Bool {
+        activeDeletionFailure == nil && !authService.isRestoringInitialSession &&
+            (!authService.isAuthenticated || canAccessProtectedContent)
+    }
+
+    private var activeDeletionFailure: ConsentDeletionFailure? {
+        guard let failure = deletionFailure,
+              failure.applies(to: authService.authenticationIdentity) else { return nil }
+        return failure
+    }
+
+    private func reportDeletionFailure(_ kind: ConsentDeletionFailure.Kind, generation: UUID) {
+        guard authService.isAuthenticated, generation == authService.sessionGeneration else { return }
+        deletionFailure = ConsentDeletionFailure(
+            kind: kind, authenticationIdentity: authService.authenticationIdentity
+        )
+    }
+
+    private var rootAlert: RootAlert? {
+        guard scenePhase == .active, !publicShareSheetVisible else { return nil }
+        if let failure = activeDeletionFailure { return .deletion(failure) }
+        if canPresentPublicShare, let failure = shareMap.failure { return .share(failure) }
+        return nil
+    }
+
+    private var consentRefreshKey: ConsentRefreshKey {
+        ConsentRefreshKey(
+            signedIn: hasSignedInSession && !authService.isLoggingOut,
+            session: authService.sessionGeneration,
+            foregroundRevision: foregroundRevision
+        )
+    }
+
+    private var protectedWorkKey: ProtectedWorkKey {
+        ProtectedWorkKey(
+            allowed: canAccessProtectedContent,
+            active: scenePhase == .active,
+            session: authService.sessionGeneration,
+            foregroundRevision: foregroundRevision
+        )
     }
 
     private var showShareSignInInstruction: Bool {
@@ -277,7 +377,7 @@ struct AppRootView: View {
         ShareResolutionKey(
             id: shareMap.intent?.id,
             dismissed: shareMap.intent?.sheetDismissed == true,
-            signedIn: hasSignedInSession && !authService.isLoggingOut,
+            signedIn: canAccessProtectedContent && scenePhase == .active,
             session: authService.sessionGeneration
         )
     }
@@ -293,6 +393,7 @@ struct AppRootView: View {
     }
 
     private func presentPendingPublicShare() {
+        guard canPresentPublicShare else { return }
         guard let token = deepLinkManager.pendingShareToken else { return }
         deepLinkManager.clearPendingShare()
         shareMap.cancel()
@@ -304,6 +405,19 @@ struct AppRootView: View {
         let dismissed: Bool
         let signedIn: Bool
         let session: UUID
+    }
+
+    private struct ConsentRefreshKey: Equatable {
+        let signedIn: Bool
+        let session: UUID
+        let foregroundRevision: Int
+    }
+
+    private struct ProtectedWorkKey: Equatable {
+        let allowed: Bool
+        let active: Bool
+        let session: UUID
+        let foregroundRevision: Int
     }
 
     private struct ShareSessionStatus: Equatable {
@@ -323,13 +437,54 @@ private struct PendingPublicShare: Identifiable {
     let token: String
 }
 
+struct ConsentDeletionFailure {
+    enum Kind {
+        case unauthorized, failed, signOutFailed
+
+        var message: String {
+            switch self {
+            case .unauthorized:
+                "Your session needs to be renewed. Sign out if needed, then sign in again before deleting your account."
+            case .failed:
+                "Your account could not be deleted. Please try again."
+            case .signOutFailed:
+                "Your account was deleted, but local sign out could not be completed. If you are still signed in, please try Sign Out again."
+            }
+        }
+    }
+
+    let id = UUID()
+    let kind: Kind
+    let authenticationIdentity: UUID
+
+    func applies(to identity: UUID) -> Bool {
+        authenticationIdentity == identity
+    }
+}
+
+private enum RootAlert {
+    case deletion(ConsentDeletionFailure)
+    case share(ShareMapFlow.Failure)
+
+    var title: String {
+        switch self {
+        case .deletion: "Account Deletion"
+        case .share(let failure): failure.title
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .deletion(let failure): failure.kind.message
+        case .share(let failure): failure.message
+        }
+    }
+}
+
 // MARK: - Authenticated Root View (heavy services init deferred here)
 
 struct AuthenticatedRootView: View {
-    @Environment(NetworkMonitor.self) private var networkMonitor
-
     private let deepLinkManager = DeepLinkManager.shared
-    private let syncService = SyncService.shared
     private let dataManager = DataManager.shared
 
     var body: some View {
@@ -353,10 +508,6 @@ struct AuthenticatedRootView: View {
                 }
             } message: {
                 Text(storeRecoveryMessage ?? "")
-            }
-            .task(priority: .utility) {
-                guard networkMonitor.isConnected else { return }
-                await syncService.syncAll()
             }
     }
 }

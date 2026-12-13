@@ -4,6 +4,16 @@ import Observation
 import OSLog
 import UIKit
 
+private struct SecureUploadAttempt {
+    let data: Data
+    let filename: String
+    let uploadType: String
+    let metadata: [String: Any]?
+    let accessToken: String
+    let context: AuthRequestContext?
+    let allowRetry: Bool
+}
+
 /// Service for secure photo uploads via server-mediated endpoint
 /// All uploads go through /api/photos/upload for virus scanning,
 /// format validation, and compression before reaching CDN
@@ -94,6 +104,7 @@ final class PhotoUploadService: PhotoUploadServicing {
         caption: String? = nil,
         exifMetadata: EXIFMetadata?
     ) async throws -> Photo {
+        let context = try authorizedRequestContext()
         isUploading = true
         uploadProgress = 0.0
 
@@ -123,8 +134,10 @@ final class PhotoUploadService: PhotoUploadServicing {
                 data: compressedData,
                 filename: filename ?? "photo_\(Int(Date().timeIntervalSince1970)).jpg",
                 uploadType: "location",
-                metadata: metadata
+                metadata: metadata,
+                context: context
             )
+            guard APIClient.protectedWorkAllowed(context) else { throw CancellationError() }
             
             uploadProgress = 0.9
             
@@ -148,10 +161,13 @@ final class PhotoUploadService: PhotoUploadServicing {
                 exif: exifMetadata
             )
             
-            let photo: Photo = try await apiClient.post(
-                "/api/locations/\(locationId)/photos",
-                body: associateRequest
-            )
+            let photo: Photo = try await APIClient.$originatingRequestContext.withValue(context) {
+                try await apiClient.post(
+                    "/api/locations/\(locationId)/photos",
+                    body: associateRequest
+                )
+            }
+            guard APIClient.protectedWorkAllowed(context) else { throw CancellationError() }
             
             uploadProgress = 1.0
             
@@ -178,6 +194,17 @@ final class PhotoUploadService: PhotoUploadServicing {
             throw error
         }
     }
+}
+
+private extension PhotoUploadService {
+    func authorizedRequestContext() throws -> AuthRequestContext? {
+        let context = APIClient.originatingRequestContext ?? APIClient.currentRequestContext()
+        if let origin = APIClient.originatingSession, context?.session != origin {
+            throw CancellationError()
+        }
+        guard APIClient.protectedWorkAllowed(context) else { throw LegalConsentError.unavailable }
+        return context
+    }
     
     // MARK: - Secure Upload
     
@@ -192,7 +219,9 @@ final class PhotoUploadService: PhotoUploadServicing {
         data: Data,
         filename: String,
         uploadType: String,
-        metadata: [String: Any]?
+        metadata: [String: Any]?,
+        context: AuthRequestContext?,
+        allowRetry: Bool = true
     ) async throws -> SecureUploadResponse {
         
         // Get auth token
@@ -200,42 +229,13 @@ final class PhotoUploadService: PhotoUploadServicing {
             throw PhotoUploadError.unauthorized
         }
         
-        // Build multipart form data
-        let boundary = "Boundary-\(UUID().uuidString)"
-        var body = Data()
-        
-        // Add photo file
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append("Content-Disposition: form-data; name=\"photo\"; filename=\"\(filename)\"\r\n".data(using: .utf8)!)
-        body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
-        body.append(data)
-        body.append("\r\n".data(using: .utf8)!)
-        
-        // Add uploadType
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
-        body.append("Content-Disposition: form-data; name=\"uploadType\"\r\n\r\n".data(using: .utf8)!)
-        body.append("\(uploadType)\r\n".data(using: .utf8)!)
-        
-        // Add metadata if present
-        if let metadata = metadata {
-            if let metadataJson = try? JSONSerialization.data(withJSONObject: metadata) {
-                body.append("--\(boundary)\r\n".data(using: .utf8)!)
-                body.append("Content-Disposition: form-data; name=\"metadata\"\r\n\r\n".data(using: .utf8)!)
-                body.append(metadataJson)
-                body.append("\r\n".data(using: .utf8)!)
-            }
-        }
-        
-        // Close boundary
-        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
-        
-        // Build request
-        let uploadURL = config.backendURL.appendingPathComponent("/api/photos/upload")
-        var request = URLRequest(url: uploadURL)
-        request.httpMethod = "POST"
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        request.httpBody = body
+        let request = makeSecureUploadRequest(
+            data: data,
+            filename: filename,
+            uploadType: uploadType,
+            metadata: metadata,
+            accessToken: accessToken
+        )
         
         #if DEBUG
         if config.enableDebugLogging {
@@ -244,9 +244,11 @@ final class PhotoUploadService: PhotoUploadServicing {
         #endif
         
         // Send request
+        guard APIClient.protectedWorkAllowed(context) else { throw LegalConsentError.unavailable }
         let (responseData, response) = try await uploadSession.data(for: request)
+        try Task.checkCancellation()
+        guard APIClient.sessionIsCurrent(context) else { throw CancellationError() }
         
-        // Validate response
         guard let httpResponse = response as? HTTPURLResponse else {
             throw PhotoUploadError.invalidResponse
         }
@@ -257,9 +259,62 @@ final class PhotoUploadService: PhotoUploadServicing {
         }
         #endif
         
-        // Handle status codes
+        return try await handleSecureUploadResponse(
+            httpResponse,
+            data: responseData,
+            attempt: SecureUploadAttempt(
+                data: data,
+                filename: filename,
+                uploadType: uploadType,
+                metadata: metadata,
+                accessToken: accessToken,
+                context: context,
+                allowRetry: allowRetry
+            )
+        )
+    }
+
+    private func makeSecureUploadRequest(
+        data: Data,
+        filename: String,
+        uploadType: String,
+        metadata: [String: Any]?,
+        accessToken: String
+    ) -> URLRequest {
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var body = Data()
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Disposition: form-data; name=\"photo\"; filename=\"\(filename)\"\r\n".data(using: .utf8)!)
+        body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+        body.append(data)
+        body.append("\r\n".data(using: .utf8)!)
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Disposition: form-data; name=\"uploadType\"\r\n\r\n".data(using: .utf8)!)
+        body.append("\(uploadType)\r\n".data(using: .utf8)!)
+        if let metadata, let metadataJson = try? JSONSerialization.data(withJSONObject: metadata) {
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"metadata\"\r\n\r\n".data(using: .utf8)!)
+            body.append(metadataJson)
+            body.append("\r\n".data(using: .utf8)!)
+        }
+        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
+
+        var request = URLRequest(url: config.backendURL.appendingPathComponent("/api/photos/upload"))
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.httpBody = body
+        return request
+    }
+
+    private func handleSecureUploadResponse(
+        _ httpResponse: HTTPURLResponse,
+        data responseData: Data,
+        attempt: SecureUploadAttempt
+    ) async throws -> SecureUploadResponse {
         switch httpResponse.statusCode {
         case 200, 201:
+            guard APIClient.protectedWorkAllowed(attempt.context) else { throw CancellationError() }
             // Parse response - backend wraps in { data: ... }
             let decoder = JSONDecoder()
             
@@ -288,7 +343,29 @@ final class PhotoUploadService: PhotoUploadServicing {
             throw PhotoUploadError.serverError("Bad request (\(httpResponse.statusCode))")
             
         case 401:
+            guard APIClient.protectedWorkAllowed(attempt.context) else { throw CancellationError() }
+            if attempt.allowRetry {
+                try await APIClient.refreshForRetry(
+                    staleAccessToken: attempt.accessToken, context: attempt.context
+                )
+                guard APIClient.protectedWorkAllowed(attempt.context) else { throw CancellationError() }
+                return try await uploadSecurely(
+                    data: attempt.data,
+                    filename: attempt.filename,
+                    uploadType: attempt.uploadType,
+                    metadata: attempt.metadata,
+                    context: attempt.context,
+                    allowRetry: false
+                )
+            }
             throw PhotoUploadError.unauthorized
+
+        case 403:
+            if APIClient.isConsentRequiredResponse(responseData) {
+                APIClient.reportConsentRequired(attempt.context)
+                throw LegalConsentError.required
+            }
+            throw APIError.forbidden
 
         case 413:
             throw PhotoUploadError.fileTooLarge("Try a smaller photo.")
