@@ -88,6 +88,7 @@ final class UserService {
     /// Upload avatar image via POST /api/auth/avatar (FormData)
     /// Server performs virus scanning, validation, and CDN upload
     func uploadAvatar(image: UIImage) async throws -> String {
+        let context = try uploadRequestContext()
         isUploading = true
         uploadProgress = 0.0
         defer {
@@ -105,9 +106,11 @@ final class UserService {
             data: imageData,
             endpoint: "/api/auth/avatar",
             fieldName: "avatar",
-            filename: "avatar_\(Int(Date().timeIntervalSince1970)).jpg"
+            filename: "avatar_\(Int(Date().timeIntervalSince1970)).jpg",
+            context: context
         )
 
+        try validateUploadContext(context)
         uploadProgress = 1.0
 
         guard let url = response.avatarUrl else {
@@ -168,6 +171,7 @@ final class UserService {
     /// Upload banner image via POST /api/auth/banner (FormData)
     /// Server performs virus scanning, validation, and CDN upload
     func uploadBanner(image: UIImage) async throws -> String {
+        let context = try uploadRequestContext()
         isUploading = true
         uploadProgress = 0.0
         defer {
@@ -185,9 +189,11 @@ final class UserService {
             data: imageData,
             endpoint: "/api/auth/banner",
             fieldName: "banner",
-            filename: "banner_\(Int(Date().timeIntervalSince1970)).jpg"
+            filename: "banner_\(Int(Date().timeIntervalSince1970)).jpg",
+            context: context
         )
 
+        try validateUploadContext(context)
         uploadProgress = 1.0
 
         guard let url = response.bannerUrl else {
@@ -219,12 +225,29 @@ final class UserService {
 
     // MARK: - Private Helpers
 
+    private func uploadRequestContext() throws -> AuthRequestContext? {
+        let context = APIClient.originatingRequestContext ?? APIClient.currentRequestContext()
+        try Task.checkCancellation()
+        try APIClient.validateSession(
+            authenticated: true, originatingSession: APIClient.originatingSession, context: context
+        )
+        try APIClient.validateConsent(true, context: context)
+        return context
+    }
+
+    private func validateUploadContext(_ context: AuthRequestContext?) throws {
+        try Task.checkCancellation()
+        try APIClient.validateSession(authenticated: true, originatingSession: nil, context: context)
+        try APIClient.validateConsent(true, context: context)
+    }
+
     /// Generic multipart image upload for avatar/banner
     private func uploadImage(
         data: Data,
         endpoint: String,
         fieldName: String,
-        filename: String
+        filename: String,
+        context: AuthRequestContext?
     ) async throws -> ImageUploadResponse {
 
         guard let accessToken = try KeychainService.shared.getAccessToken() else {
@@ -263,11 +286,28 @@ final class UserService {
         }
         #endif
 
-        let (responseData, response) = try await URLSession.shared.data(for: request)
+        try validateUploadContext(context)
+        let responseData: Data
+        let response: URLResponse
+        do {
+            (responseData, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            try validateUploadContext(context)
+            throw error
+        }
+
+        try Task.checkCancellation()
+        try APIClient.validateSession(authenticated: true, originatingSession: nil, context: context)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw UserServiceError.invalidResponse
         }
+
+        if httpResponse.statusCode == 403, APIClient.isConsentRequiredResponse(responseData) {
+            APIClient.reportConsentRequired(context)
+            throw LegalConsentError.required
+        }
+        try APIClient.validateConsent(true, context: context)
 
         uploadProgress = 0.9
 
