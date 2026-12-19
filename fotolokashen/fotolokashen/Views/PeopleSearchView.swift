@@ -12,6 +12,10 @@ struct PeopleSearchView: View {
     @Environment(AuthService.self) private var authService
     private let followService = FollowService.shared
     @State private var selectedTab = 0
+    @State private var approvalEnabled = false
+    @State private var approvalCheckFailed = false
+    @State private var showRequests = false
+    @State private var approvalError: String?
 
     var body: some View {
         NavigationStack {
@@ -29,7 +33,7 @@ struct PeopleSearchView: View {
                 // Tab content
                 switch selectedTab {
                 case 0:
-                    MyFollowersTab()
+                    MyFollowersTab(canRemove: approvalEnabled)
                 case 1:
                     MyFollowingTab()
                 case 2:
@@ -40,6 +44,53 @@ struct PeopleSearchView: View {
             }
             .navigationTitle("People")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if approvalEnabled {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Requests") { showRequests = true }
+                    }
+                } else if approvalCheckFailed {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Retry Requests") {
+                            Task { await checkApprovalAvailability() }
+                        }
+                    }
+                }
+            }
+            .sheet(isPresented: $showRequests) {
+                NavigationStack {
+                    FollowRequestsView()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Done") { showRequests = false }
+                            }
+                        }
+                }
+            }
+            .task(id: authService.currentUser?.username) {
+                await checkApprovalAvailability()
+            }
+            .alert("Unable to check follow requests", isPresented: Binding(
+                get: { approvalError != nil },
+                set: { if !$0 { approvalError = nil } }
+            )) {
+                Button("OK", role: .cancel) { approvalError = nil }
+            } message: {
+                Text(approvalError ?? "")
+            }
+        }
+
+    }
+
+    private func checkApprovalAvailability() async {
+        approvalEnabled = false
+        approvalCheckFailed = false
+        guard let username = authService.currentUser?.username else { return }
+        do {
+            approvalEnabled = try await followService.getFollowStatus(username: username).approvalRequired == true
+        } catch {
+            approvalCheckFailed = true
+            approvalError = error.localizedDescription
         }
     }
 }
@@ -341,12 +392,15 @@ private struct MyFollowingTab: View {
 // MARK: - My Followers Tab
 
 private struct MyFollowersTab: View {
+    let canRemove: Bool
     @Environment(AuthService.self) private var authService
     private let followService = FollowService.shared
     @State private var users: [FollowListUser] = []
     @State private var isLoading = true
     @State private var currentPage = 1
     @State private var hasMore = true
+    @State private var removing: FollowListUser?
+    @State private var actionError: String?
 
     var body: some View {
         Group {
@@ -372,6 +426,13 @@ private struct MyFollowersTab: View {
                         NavigationLink(value: user.username) {
                             UserRowView(user: user)
                         }
+                        .swipeActions {
+                            if canRemove {
+                                Button("Remove", role: .destructive) {
+                                    removing = user
+                                }
+                            }
+                        }
                     }
 
                     if hasMore {
@@ -394,9 +455,116 @@ private struct MyFollowersTab: View {
         .task {
             await loadInitial()
         }
+        .confirmationDialog("Remove this follower?", isPresented: Binding(
+            get: { removing != nil },
+            set: { if !$0 { removing = nil } }
+        ), titleVisibility: .visible) {
+            if let user = removing {
+                Button("Remove @\(user.username)", role: .destructive) {
+                    Task {
+                        do {
+                            try await followService.removeFollower(username: user.username)
+                            users.removeAll { $0.id == user.id }
+                        } catch {
+                            actionError = error.localizedDescription
+                        }
+                        removing = nil
+                    }
+                }
+            }
+        } message: {
+            Text("They will no longer have follower access to your locations.")
+        }
+        .alert("Unable to remove follower", isPresented: Binding(
+            get: { actionError != nil },
+            set: { if !$0 { actionError = nil } }
+        )) {
+            Button("OK", role: .cancel) { actionError = nil }
+        } message: {
+            Text(actionError ?? "")
+        }
+    }
+}
+
+private struct FollowRequestsView: View {
+    private let followService = FollowService.shared
+    @State private var requests: [IncomingFollowRequest] = []
+    @State private var nextCursor: Int?
+    @State private var isLoading = false
+    @State private var resolvingID: Int?
+    @State private var errorMessage: String?
+
+    var body: some View {
+        List {
+            if isLoading && requests.isEmpty {
+                ProgressView("Loading requests...")
+            } else if requests.isEmpty && nextCursor == nil && errorMessage == nil {
+                Text("No pending follow requests")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(requests) { request in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("@\(request.requester.username)")
+                        .font(.headline)
+                    HStack {
+                        Button("Approve") {
+                            Task { await resolve(request, approve: true) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("Reject", role: .destructive) {
+                            Task { await resolve(request, approve: false) }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .disabled(resolvingID != nil)
+                }
+            }
+            if nextCursor != nil {
+                Button("Load More") {
+                    Task { await loadPage(reset: false) }
+                }
+                .disabled(isLoading)
+            }
+            if let errorMessage {
+                Text(errorMessage).foregroundStyle(.secondary)
+                Button("Retry") { Task { await loadPage(reset: true) } }
+            }
+        }
+        .navigationTitle("Follow Requests")
+        .task { await loadPage(reset: true) }
+        .refreshable { await loadPage(reset: true) }
     }
 
-    private func loadInitial() async {
+    private func loadPage(reset: Bool) async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let page = try await followService.getFollowRequests(cursor: reset ? nil : nextCursor)
+            requests = reset ? page.requests : requests + page.requests
+            nextCursor = page.nextCursor
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func resolve(_ request: IncomingFollowRequest, approve: Bool) async {
+        guard resolvingID == nil else { return }
+        resolvingID = request.id
+        defer { resolvingID = nil }
+        do {
+            try await followService.resolveFollowRequest(id: request.id, approve: approve)
+            requests.removeAll { $0.id == request.id }
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private extension MyFollowersTab {
+    func loadInitial() async {
         guard let username = authService.currentUser?.username else { return }
         isLoading = true
 
@@ -416,7 +584,7 @@ private struct MyFollowersTab: View {
         isLoading = false
     }
 
-    private func loadMore() async {
+    func loadMore() async {
         guard let username = authService.currentUser?.username, hasMore else { return }
         let nextPage = currentPage + 1
 

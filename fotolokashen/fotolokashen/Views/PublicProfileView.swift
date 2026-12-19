@@ -50,6 +50,9 @@ struct PublicProfileView: View {
         .task {
             await loadProfile()
         }
+        .refreshable {
+            await loadProfile()
+        }
         .sheet(isPresented: $showFollowers) {
             NavigationStack {
                 FollowListView(username: username, mode: .followers)
@@ -90,6 +93,14 @@ struct PublicProfileView: View {
             if isLoadingProfile {
                 ProgressView("Loading profile...")
             }
+        }
+        .alert("Unable to complete request", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
         }
     }
 
@@ -186,7 +197,9 @@ struct PublicProfileView: View {
     }
 
     private var followButton: some View {
-        Button {
+        let isPending = followStatus?.requestPending == true
+        let active = followStatus?.isFollowing == true || isPending
+        return Button {
             Task {
                 await toggleFollow()
             }
@@ -195,19 +208,19 @@ struct PublicProfileView: View {
                 if isTogglingFollow {
                     ProgressView()
                         .progressViewStyle(.circular)
-                        .tint(followStatus?.isFollowing == true ? .primary : .white)
+                        .tint(active ? .primary : .white)
                         .scaleEffect(0.8)
                 } else {
-                    Image(systemName: followStatus?.isFollowing == true ? AppIcons.personBadgeMinus : AppIcons.followAdd)
-                    Text(followStatus?.isFollowing == true ? "Following" : "Follow")
+                    Image(systemName: active ? AppIcons.personBadgeMinus : AppIcons.followAdd)
+                    Text(isPending ? "Requested - Cancel" : (active ? "Following" : "Follow"))
                 }
             }
             .font(.subheadline)
             .fontWeight(.semibold)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
-            .background(followStatus?.isFollowing == true ? Color(.systemGray5) : Color.brand)
-            .foregroundStyle(followStatus?.isFollowing == true ? Color.primary : Color.white)
+            .background(active ? Color(.systemGray5) : Color.brand)
+            .foregroundStyle(active ? Color.primary : Color.white)
             .clipShape(RoundedRectangle(cornerRadius: 10))
         }
         .disabled(isTogglingFollow)
@@ -363,6 +376,9 @@ struct PublicProfileView: View {
     private func loadProfile() async {
         isLoadingProfile = true
         errorMessage = nil
+        followStatus = nil
+        locations = []
+        selectedLocation = nil
 
         do {
             // Load profile, follow status, and counts in parallel
@@ -406,6 +422,7 @@ struct PublicProfileView: View {
                 dlog("PublicProfileView", "Location loading failed")
             }
             #endif
+            errorMessage = error.localizedDescription
         }
         isLoadingLocations = false
     }
@@ -415,25 +432,37 @@ struct PublicProfileView: View {
         isTogglingFollow = true
 
         do {
-            if currentStatus.isFollowing {
+            if currentStatus.isFollowing || currentStatus.requestPending == true {
                 _ = try await followService.unfollow(username: username)
-                followStatus = FollowStatus(isFollowing: false, isFollowedBy: currentStatus.isFollowedBy, followedAt: nil)
-                followersCount = max(0, followersCount - 1)
+                followStatus = FollowStatus(isFollowing: false, isFollowedBy: currentStatus.isFollowedBy, followedAt: nil, requestPending: false, approvalRequired: currentStatus.approvalRequired)
+                if currentStatus.isFollowing {
+                    followersCount = max(0, followersCount - 1)
+                }
+                locations = []
+                selectedLocation = nil
             } else {
                 let response = try await followService.follow(username: username)
+                guard response.success, response.status == nil || response.status == "pending" else {
+                    throw APIError.apiError("Unexpected follow response. Please refresh and try again.", nil)
+                }
+                let pending = response.status == "pending"
                 followStatus = FollowStatus(
-                    isFollowing: true,
+                    isFollowing: !pending,
                     isFollowedBy: currentStatus.isFollowedBy,
-                    followedAt: response.followedAt
+                    followedAt: response.followedAt,
+                    requestPending: pending,
+                    approvalRequired: currentStatus.approvalRequired
                 )
-                followersCount += 1
+                if !pending { followersCount += 1 }
             }
+            await loadLocations()
         } catch {
             #if DEBUG
             if ConfigLoader.shared.enableDebugLogging {
                 dlog("PublicProfileView", "Follow action failed")
             }
             #endif
+            errorMessage = error.localizedDescription
         }
 
         isTogglingFollow = false

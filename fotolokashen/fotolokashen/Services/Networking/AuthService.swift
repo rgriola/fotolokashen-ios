@@ -324,7 +324,8 @@ nonisolated extension APIClient {
             allowRetry: retryOptions.allowRetry,
             useTransientSession: retryOptions.useTransientSession,
             requestContext: retryOptions.requestContext,
-            isConsentProbe: retryOptions.isConsentProbe
+            isConsentProbe: retryOptions.isConsentProbe,
+            headers: retryOptions.headers
         )
     }
 }

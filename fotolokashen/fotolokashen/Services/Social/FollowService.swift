@@ -17,8 +17,12 @@ final class FollowService {
 
     // MARK: - Properties
 
-    private let apiClient = APIClient.shared
+    private let apiClient: APIClient
     private let config = ConfigLoader.shared
+
+    init(apiClient: APIClient = .shared) {
+        self.apiClient = apiClient
+    }
 
     // MARK: - Follow / Unfollow
 
@@ -32,7 +36,8 @@ final class FollowService {
             // POST with empty body
             let response: FollowResponse = try await apiClient.post(
                 "/api/v1/users/\(username)/follow",
-                body: EmptyBody()
+                body: EmptyBody(),
+                headers: ["X-Follow-Approval": "pending-v1"]
             )
 
             #if DEBUG
@@ -49,6 +54,30 @@ final class FollowService {
             }
             #endif
             throw error
+        }
+    }
+
+    func getFollowRequests(cursor: Int? = nil) async throws -> FollowRequestPage {
+        let query = cursor.map { "?cursor=\($0)" } ?? ""
+        return try await apiClient.get("/api/v1/users/me/follow-requests\(query)")
+    }
+
+    func resolveFollowRequest(id: Int, approve: Bool) async throws {
+        let response: SuccessResponse = try await apiClient.patch(
+            "/api/v1/users/me/follow-requests/\(id)",
+            body: FollowRequestAction(action: approve ? "approve" : "reject")
+        )
+        guard response.success == true else {
+            throw APIError.apiError("Could not resolve the follow request.", nil)
+        }
+    }
+
+    func removeFollower(username: String) async throws {
+        let response: SuccessResponse = try await apiClient.delete(
+            "/api/v1/users/me/followers/\(username)"
+        )
+        guard response.success == true else {
+            throw APIError.apiError("Could not remove the follower.", nil)
         }
     }
 
@@ -197,8 +226,7 @@ final class FollowService {
     func getUserLocations(username: String, page: Int = 1, limit: Int = 20) async throws -> UserLocationsResponse {
         do {
             let response: UserLocationsResponse = try await apiClient.get(
-                "/api/v1/users/\(username)/locations?page=\(page)&limit=\(limit)",
-                authenticated: false
+                "/api/v1/users/\(username)/locations?page=\(page)&limit=\(limit)"
             )
 
             #if DEBUG
@@ -370,6 +398,9 @@ final class FollowService {
 
 /// Empty body for POST requests that don't need a body
 private nonisolated struct EmptyBody: Codable {}
+private nonisolated struct FollowRequestAction: Encodable {
+    let action: String
+}
 
 /// Map viewport bounds for filtering locations
 struct MapBounds {

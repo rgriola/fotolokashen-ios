@@ -182,9 +182,10 @@ nonisolated final class APIClient: Sendable {
     func post<T: Decodable & Sendable, B: Encodable & Sendable>(
         _ path: String,
         body: B,
-        authenticated: Bool = true
+        authenticated: Bool = true,
+        headers: [String: String] = [:]
     ) async throws -> T {
-        try await request(path: path, method: "POST", body: body, authenticated: authenticated)
+        try await request(path: path, method: "POST", body: body, authenticated: authenticated, headers: headers)
     }
 
     /// Make a POST request without a JSON body.
@@ -262,7 +263,8 @@ nonisolated final class APIClient: Sendable {
         allowRetry: Bool = true,
         useTransientSession: Bool = false,
         requestContext: AuthRequestContext? = nil,
-        isConsentProbe: Bool = false
+        isConsentProbe: Bool = false,
+        headers: [String: String] = [:]
     ) async throws -> T {
         let context = await Self.resolveRequestContext(
             authenticated: authenticated,
@@ -318,6 +320,9 @@ nonisolated final class APIClient: Sendable {
             body: bodyData,
             accessToken: accessToken
         )
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
         if useTransientSession {
             request.cachePolicy = .reloadIgnoringLocalCacheData
             request.httpShouldHandleCookies = false
@@ -346,7 +351,8 @@ nonisolated final class APIClient: Sendable {
             useTransientSession: useTransientSession,
             requestContext: context,
             isConsentProbe: isConsentProbe,
-            requiresConsent: requiresConsent
+            requiresConsent: requiresConsent,
+            headers: headers
         )
         return try await handleResponse(
             data: data,
