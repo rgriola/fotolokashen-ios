@@ -1,5 +1,5 @@
-import XCTest
 @testable import fotolokashen
+import XCTest
 
 /// Unit tests for `LocationListViewModel`'s pure merge/dedupe logic that combines
 /// own locations with friends'/public locations for the "My Spots" list.
@@ -24,7 +24,9 @@ final class LocationListViewModelTests: XCTestCase {
     }
 
     @MainActor
-    private func makeSocialLocation(id: Int, name: String = "Social", username: String = "friend1") -> MapSocialLocation {
+    private func makeSocialLocation(
+        id: Int, name: String = "Social", username: String = "friend1", userID: Int = 99
+    ) -> MapSocialLocation {
         MapSocialLocation(
             id: id,
             placeId: "place-\(id)",
@@ -39,7 +41,7 @@ final class LocationListViewModelTests: XCTestCase {
             caption: nil,
             tags: nil,
             savedAt: "2026-01-15T12:00:00Z",
-            user: SocialLocationUser(id: 99, username: username, firstName: "Friend", lastName: "One", avatar: nil)
+            user: SocialLocationUser(id: userID, username: username, firstName: "Friend", lastName: "One", avatar: nil)
         )
     }
 
@@ -120,5 +122,121 @@ final class LocationListViewModelTests: XCTestCase {
         let result = LocationListViewModel.mergeLocations(own: [makeLocation(id: 1)], friends: [], public: [])
 
         XCTAssertNil(result.first?.socialLocation)
+    }
+
+    @MainActor
+    func testRevalidationRequiresSameLocationAndOwner() async {
+        let original = makeSocialLocation(id: 10, userID: 1)
+        let otherOwner = makeSocialLocation(id: 10, userID: 2)
+        let loader = SocialLoader(locations: [original])
+        let model = LocationListViewModel(loadFriends: { try loader.load() })
+
+        model.activate()
+        await model.toggleFriends()
+        XCTAssertTrue(model.canShow(original, from: .friend))
+        loader.locations = [otherOwner]
+        await model.refreshEnabledSources()
+
+        XCTAssertFalse(model.canShow(original, from: .friend))
+        XCTAssertTrue(model.canShow(otherOwner, from: .friend))
+    }
+
+    @MainActor
+    func testFailedFriendRefreshHidesOnlyFriendsAndReportsError() async {
+        let friend = makeSocialLocation(id: 1)
+        let publicLocation = makeSocialLocation(id: 2)
+        let loader = SocialLoader(locations: [friend])
+        let model = LocationListViewModel(
+            loadFriends: { try loader.load() },
+            loadPublic: { [publicLocation] }
+        )
+
+        model.activate()
+        await model.toggleFriends()
+        await model.togglePublic()
+        loader.fails = true
+        await model.refreshEnabledSources()
+
+        XCTAssertFalse(model.canShow(friend, from: .friend))
+        XCTAssertTrue(model.canShow(publicLocation, from: .public))
+        XCTAssertNotNil(model.friendsError)
+        XCTAssertNil(model.publicError)
+    }
+
+    @MainActor
+    func testHidingRejectsInFlightSocialResponse() async {
+        let loader = SuspendedSocialLoader()
+        let model = LocationListViewModel(loadFriends: { await loader.load() })
+        model.activate()
+        let request = Task { await model.toggleFriends() }
+        while !loader.isWaiting { await Task.yield() }
+
+        model.hideSocialLocations()
+        loader.resume(with: [makeSocialLocation(id: 1)])
+        await request.value
+
+        XCTAssertTrue(model.friendLocations.isEmpty)
+    }
+
+    @MainActor
+    func testSwitchingOffRejectsInFlightSocialResponse() async {
+        let loader = SuspendedSocialLoader()
+        let model = LocationListViewModel(loadFriends: { await loader.load() })
+        model.activate()
+        let request = Task { await model.toggleFriends() }
+        while !loader.isWaiting { await Task.yield() }
+
+        await model.toggleFriends()
+        loader.resume(with: [makeSocialLocation(id: 1)])
+        await request.value
+
+        XCTAssertFalse(model.showFriends)
+        XCTAssertTrue(model.friendLocations.isEmpty)
+    }
+
+    @MainActor
+    func testInactiveFeedWaitsUntilReactivationToLoad() async {
+        let location = makeSocialLocation(id: 1)
+        let loader = SocialLoader(locations: [location])
+        let model = LocationListViewModel(loadFriends: { try loader.load() })
+
+        await model.toggleFriends()
+        await model.refreshEnabledSources()
+        XCTAssertTrue(model.friendLocations.isEmpty)
+
+        model.activate()
+        await model.refreshEnabledSources()
+        XCTAssertTrue(model.canShow(location, from: .friend))
+    }
+}
+
+@MainActor
+private final class SocialLoader {
+    enum Failure: Error { case unavailable }
+    var locations: [MapSocialLocation]
+    var fails = false
+
+    init(locations: [MapSocialLocation]) {
+        self.locations = locations
+    }
+
+    func load() throws -> [MapSocialLocation] {
+        if fails { throw Failure.unavailable }
+        return locations
+    }
+}
+
+@MainActor
+private final class SuspendedSocialLoader {
+    private var continuation: CheckedContinuation<[MapSocialLocation], Never>?
+    var isWaiting: Bool { continuation != nil }
+
+    func load() async -> [MapSocialLocation] {
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func resume(with locations: [MapSocialLocation]) {
+        continuation?.resume(returning: locations)
+        continuation = nil
     }
 }

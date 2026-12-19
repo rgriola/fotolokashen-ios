@@ -3,21 +3,19 @@ import Observation
 
 @Observable
 @MainActor
-final class ProfileLocationAccess {
-    private(set) var locations: [SocialLocation] = []
+final class VerifiedLocationAccess<Location, Input> {
+    private(set) var locations: [Location] = []
     private(set) var isChecking = true
     private(set) var errorMessage: String?
     private(set) var revision: UInt64 = 0
 
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private let timeout: Duration
-    @ObservationIgnored private let load: @MainActor (String) async throws -> [SocialLocation]
+    @ObservationIgnored private let load: @MainActor (Input) async throws -> [Location]
 
     init(
         timeout: Duration = .seconds(10),
-        load: @escaping @MainActor (String) async throws -> [SocialLocation] = { username in
-            try await FollowService.shared.getUserLocations(username: username, page: 1, limit: 50).locations
-        }
+        load: @escaping @MainActor (Input) async throws -> [Location]
     ) {
         self.timeout = timeout
         self.load = load
@@ -31,7 +29,7 @@ final class ProfileLocationAccess {
         revision &+= 1
     }
 
-    func check(username: String) async {
+    func check(_ input: Input) async {
         generation &+= 1
         let current = generation
         isChecking = locations.isEmpty
@@ -49,14 +47,14 @@ final class ProfileLocationAccess {
         defer { watchdog.cancel() }
 
         do {
-            let result = try await load(username)
+            let result = try await load(input)
             guard generation == current, !Task.isCancelled else { return }
             locations = result
             isChecking = false
             revision &+= 1
         } catch {
             guard generation == current, !Task.isCancelled else { return }
-            fail("Couldn't verify location access. Pull to refresh.")
+            fail("Couldn't verify location access. Try again.")
         }
     }
 
@@ -66,5 +64,27 @@ final class ProfileLocationAccess {
         isChecking = false
         errorMessage = message
         revision &+= 1
+    }
+
+}
+
+extension VerifiedLocationAccess where Location == MapSocialLocation {
+    func contains(_ location: MapSocialLocation) -> Bool {
+        guard let userID = location.user?.id else { return false }
+        return locations.contains { $0.id == location.id && $0.user?.id == userID }
+    }
+}
+
+typealias ProfileLocationAccess = VerifiedLocationAccess<SocialLocation, String>
+
+extension VerifiedLocationAccess where Location == SocialLocation, Input == String {
+    convenience init(timeout: Duration = .seconds(10)) {
+        self.init(timeout: timeout) { username in
+            try await FollowService.shared.getUserLocations(username: username, page: 1, limit: 50).locations
+        }
+    }
+
+    func check(username: String) async {
+        await check(username)
     }
 }

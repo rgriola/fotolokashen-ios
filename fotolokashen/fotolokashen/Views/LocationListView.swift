@@ -5,6 +5,7 @@ import UIKit
 /// Main view for displaying a list of saved locations
 struct LocationListView: View {
     @Environment(AuthService.self) private var authService
+    @Environment(\.scenePhase) private var scenePhase
     private let locationStore = LocationStore.shared
     @State private var listViewModel = LocationListViewModel()
     @State private var searchText = ""
@@ -30,6 +31,12 @@ struct LocationListView: View {
 
                 // Friends / Public source toggles
                 sourceToggleRow
+                if let error = listViewModel.friendsError {
+                    socialAccessError("Friends", message: error)
+                }
+                if let error = listViewModel.publicError {
+                    socialAccessError("Public", message: error)
+                }
 
                 // Type filter chips
                 typeFilterBar
@@ -61,9 +68,37 @@ struct LocationListView: View {
             await locationStore.fetchLocations()
             await loadGroups()
         }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else {
+                listViewModel.hideSocialLocations()
+                return
+            }
+            listViewModel.activate()
+            while !Task.isCancelled {
+                let request = Task { await listViewModel.refreshEnabledSources() }
+                do {
+                    try await Task.sleep(for: .seconds(30))
+                } catch {
+                    request.cancel()
+                    break
+                }
+                request.cancel()
+            }
+        }
+        .onDisappear {
+            listViewModel.hideSocialLocations()
+        }
     }
 
     // MARK: - Source Toggle Row
+
+    private func socialAccessError(_ source: String, message: String) -> some View {
+        Text("\(source): \(message)")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal)
+    }
 
     /// Friends' and public locations are additive (not mutually exclusive) — matches
     /// the Map screen's toggle semantics and the existing web/API merge behavior.
@@ -400,7 +435,7 @@ struct LocationListView: View {
     @ViewBuilder
     private func destinationView(for item: LocationWithSource) -> some View {
         if let social = item.socialLocation {
-            LocationDetailView(readOnlyContext: ReadOnlyLocationContext(socialLocation: social))
+            VerifiedSocialLocationDetail(model: listViewModel, location: social, source: item.source)
         } else {
             LocationDetailView(location: item.location)
         }
@@ -553,6 +588,24 @@ extension View {
             )
         )
         .clipped()
+    }
+}
+
+private struct VerifiedSocialLocationDetail: View {
+    let model: LocationListViewModel
+    let location: MapSocialLocation
+    let source: LocationSource
+
+    var body: some View {
+        if model.canShow(location, from: source) {
+            LocationDetailView(readOnlyContext: ReadOnlyLocationContext(socialLocation: location))
+        } else {
+            ContentUnavailableView(
+                "Location unavailable",
+                systemImage: AppIcons.mappinSlash,
+                description: Text("Access could not be verified.")
+            )
+        }
     }
 }
 
