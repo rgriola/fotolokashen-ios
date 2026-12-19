@@ -8,17 +8,28 @@ import Observation
 @MainActor
 final class LocationListViewModel {
 
-    private(set) var friendLocations: [MapSocialLocation] = []
-    private(set) var publicLocations: [MapSocialLocation] = []
+    private let friendsAccess: VerifiedLocationAccess<MapSocialLocation, Void>
+    private let publicAccess: VerifiedLocationAccess<MapSocialLocation, Void>
+    var friendLocations: [MapSocialLocation] { isActive ? friendsAccess.locations : [] }
+    var publicLocations: [MapSocialLocation] { isActive ? publicAccess.locations : [] }
     private(set) var showFriends = false
     private(set) var showPublic = false
-    private(set) var isLoadingFriends = false
-    private(set) var isLoadingPublic = false
+    private var isActive = false
+    var isLoadingFriends: Bool { showFriends && friendsAccess.isChecking }
+    var isLoadingPublic: Bool { showPublic && publicAccess.isChecking }
+    var friendsError: String? { showFriends ? friendsAccess.errorMessage : nil }
+    var publicError: String? { showPublic ? publicAccess.errorMessage : nil }
 
-    private let followService: FollowService
-
-    init(followService: FollowService? = nil) {
-        self.followService = followService ?? FollowService.shared
+    init(
+        loadFriends: @escaping @MainActor () async throws -> [MapSocialLocation] = {
+            try await FollowService.shared.getFriendsLocations()
+        },
+        loadPublic: @escaping @MainActor () async throws -> [MapSocialLocation] = {
+            try await FollowService.shared.getPublicLocations()
+        }
+    ) {
+        friendsAccess = VerifiedLocationAccess { _ in try await loadFriends() }
+        publicAccess = VerifiedLocationAccess { _ in try await loadPublic() }
     }
 
     /// Merges the user's own locations with the currently-enabled friends/public sources.
@@ -34,58 +45,59 @@ final class LocationListViewModel {
 
     func toggleFriends() async {
         showFriends.toggle()
-        if showFriends && friendLocations.isEmpty {
-            await loadFriends()
+        if showFriends && isActive {
+            await friendsAccess.check(())
+        } else if !showFriends {
+            friendsAccess.hide()
         }
     }
 
     func togglePublic() async {
         showPublic.toggle()
-        if showPublic && publicLocations.isEmpty {
-            await loadPublic()
+        if showPublic && isActive {
+            await publicAccess.check(())
+        } else if !showPublic {
+            publicAccess.hide()
         }
     }
 
     /// Re-fetches only the currently-enabled sources (used by pull-to-refresh).
     func refreshEnabledSources() async {
-        async let friendsRefresh: Void = showFriends ? loadFriends() : {}()
-        async let publicRefresh: Void = showPublic ? loadPublic() : {}()
+        async let friendsRefresh: Void = refreshFriends()
+        async let publicRefresh: Void = refreshPublic()
         _ = await (friendsRefresh, publicRefresh)
     }
 
-    // MARK: - Loading
-
-    private func loadFriends() async {
-        isLoadingFriends = true
-        defer { isLoadingFriends = false }
-        do {
-            // Bounded so a hung request can't leave isLoadingFriends stuck true
-            // with no in-app recovery path (see LocationRepository.refreshLocations).
-            friendLocations = try await withTimeout(seconds: 45) { [followService] in
-                try await followService.getFriendsLocations()
-            }
-        } catch {
-            #if DEBUG
-            if ConfigLoader.shared.enableDebugLogging {
-                dlog("LocationListViewModel", "Failed to load friends locations")
-            }
-            #endif
+    func activate() {
+        if !isActive {
+            friendsAccess.hide()
+            publicAccess.hide()
         }
+        isActive = true
     }
 
-    private func loadPublic() async {
-        isLoadingPublic = true
-        defer { isLoadingPublic = false }
-        do {
-            publicLocations = try await withTimeout(seconds: 45) { [followService] in
-                try await followService.getPublicLocations()
-            }
-        } catch {
-            #if DEBUG
-            if ConfigLoader.shared.enableDebugLogging {
-                dlog("LocationListViewModel", "Failed to load public locations")
-            }
-            #endif
+    func hideSocialLocations() {
+        isActive = false
+        friendsAccess.hide()
+        publicAccess.hide()
+    }
+
+    private func refreshFriends() async {
+        guard isActive && showFriends else { return }
+        await friendsAccess.check(())
+    }
+
+    private func refreshPublic() async {
+        guard isActive && showPublic else { return }
+        await publicAccess.check(())
+    }
+
+    func canShow(_ location: MapSocialLocation, from source: LocationSource) -> Bool {
+        guard isActive else { return false }
+        switch source {
+        case .friend: return showFriends && friendsAccess.contains(location)
+        case .public: return showPublic && publicAccess.contains(location)
+        case .own: return false
         }
     }
 

@@ -18,17 +18,21 @@ struct MapView: View {
     @Environment(AuthService.self) private var authService
     @Environment(ShareMapFlow.self) private var shareMap
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .title3) private var friendsControlSize: CGFloat = 50
     @ScaledMetric(relativeTo: .title2) private var locationControlSize: CGFloat = 50
     private let locationStore = LocationStore.shared
-    private let followService = FollowService.shared
     @State private var selectedLocation: Location?
     @State private var selectedReadOnlyContext: ReadOnlyLocationContext?
+    @State private var selectedFriendLocation: MapSocialLocation?
+    @State private var showFriendVerificationError = false
     @State private var centerOnUserLocation = false
     @State private var focusRequest: MapFocusRequest?
     @State private var showFriendsLocations = false
-    @State private var friendsLocations: [MapSocialLocation] = []
-    @State private var isLoadingFriends = false
+    @State private var isFriendsFeedActive = false
+    @State private var friendsAccess = VerifiedLocationAccess<MapSocialLocation, Void> { _ in
+        try await FollowService.shared.getFriendsLocations()
+    }
     @State private var placeSearchService = MapPlaceSearchService()
     @State private var searchedPlacePin: SearchedPlacePin?
     @State private var searchResolutionID: UUID?
@@ -39,7 +43,7 @@ struct MapView: View {
                 // Google Map with clustering
                 ClusteredMapView(
                     locations: locationStore.locations,
-                    socialLocations: showFriendsLocations ? friendsLocations : [],
+                    socialLocations: isFriendsFeedActive && showFriendsLocations ? friendsAccess.locations : [],
                     selectedLocation: $selectedLocation,
                     centerOnUserLocation: $centerOnUserLocation,
                     focusRequest: $focusRequest,
@@ -50,7 +54,12 @@ struct MapView: View {
                         selectedLocation = location
                     },
                     onSocialMarkerTap: { socialLocation in
-                        // Convert MapSocialLocation to ReadOnlyLocationContext for full detail view
+                        guard isFriendsFeedActive, showFriendsLocations,
+                              friendsAccess.contains(socialLocation) else {
+                            showFriendVerificationError = true
+                            return
+                        }
+                        selectedFriendLocation = socialLocation
                         selectedReadOnlyContext = ReadOnlyLocationContext(socialLocation: socialLocation)
                     },
                     // Lift the Google logo above the bottom map controls.
@@ -90,15 +99,18 @@ struct MapView: View {
                         // Friends toggle button
                         Button {
                             showFriendsLocations.toggle()
-                            #if DEBUG
-                            dlog("MapView", "Friends toggle: \(showFriendsLocations), cached: \(friendsLocations.count)")
-                            #endif
-                            if showFriendsLocations && friendsLocations.isEmpty {
-                                Task { await loadFriendsLocations() }
+                            if showFriendsLocations {
+                                Task {
+                                    if isFriendsFeedActive && showFriendsLocations {
+                                        await friendsAccess.check(())
+                                    }
+                                }
+                            } else {
+                                friendsAccess.hide()
                             }
                         } label: {
                             HStack(spacing: 4) {
-                                if isLoadingFriends {
+                                if showFriendsLocations && friendsAccess.isChecking {
                                     ProgressView()
                                         .progressViewStyle(.circular)
                                         .tint(.white)
@@ -148,6 +160,14 @@ struct MapView: View {
                         .padding()
                     }
                 }
+                if showFriendsLocations, let error = friendsAccess.errorMessage {
+                    Text(error)
+                        .font(.footnote)
+                        .padding(8)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, max(44, friendsControlSize, locationControlSize) + 32)
+                }
             }
            // .navigationTitle("Map")
            // .navigationBarTitleDisplayMode(.inline)
@@ -163,6 +183,45 @@ struct MapView: View {
         .task {
             await locationStore.fetchLocations()
         }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else {
+                hideFriendLocations()
+                return
+            }
+            friendsAccess.hide()
+            isFriendsFeedActive = true
+            while !Task.isCancelled {
+                let request = Task {
+                    if isFriendsFeedActive && showFriendsLocations {
+                        await friendsAccess.check(())
+                    }
+                }
+                do {
+                    try await Task.sleep(for: .seconds(30))
+                } catch {
+                    request.cancel()
+                    break
+                }
+                request.cancel()
+            }
+        }
+        .onDisappear {
+            hideFriendLocations()
+        }
+        .alert("Location unavailable", isPresented: $showFriendVerificationError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Access could not be verified. Try refreshing friends' locations.")
+        }
+        .onChange(of: friendsAccess.revision) {
+            if let selectedFriendLocation, !friendsAccess.contains(selectedFriendLocation) {
+                selectedReadOnlyContext = nil
+                self.selectedFriendLocation = nil
+            }
+        }
+        .onChange(of: selectedReadOnlyContext) { _, context in
+            if context == nil { selectedFriendLocation = nil }
+        }
         .onChange(of: locationStore.mapFocusLocation) { _, location in
             if let loc = location {
                 shareMap.removePin()
@@ -177,6 +236,7 @@ struct MapView: View {
         .onChange(of: locationStore.mapFocusReadOnlyContext) { _, context in
             if let ctx = context {
                 shareMap.removePin()
+                selectedFriendLocation = nil
                 selectedReadOnlyContext = ctx
                 focusRequest = MapFocusRequest(coordinate: CLLocationCoordinate2D(
                     latitude: ctx.location.latitude,
@@ -198,22 +258,13 @@ struct MapView: View {
         }
     }
 
-    private func loadFriendsLocations() async {
-        #if DEBUG
-        dlog("MapView", "loadFriendsLocations() called")
-        #endif
-        isLoadingFriends = true
-        do {
-            friendsLocations = try await followService.getFriendsLocations()
-            #if DEBUG
-            dlog("MapView", "Loaded \(friendsLocations.count) friends locations")
-            #endif
-        } catch {
-            #if DEBUG
-            dlog("MapView", "Failed to load friends locations")
-            #endif
+    private func hideFriendLocations() {
+        isFriendsFeedActive = false
+        friendsAccess.hide()
+        if selectedFriendLocation != nil {
+            selectedReadOnlyContext = nil
+            selectedFriendLocation = nil
         }
-        isLoadingFriends = false
     }
 
     /// Resolves a tapped Apple Maps suggestion to a coordinate and focuses the map there.
