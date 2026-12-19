@@ -25,6 +25,7 @@ nonisolated struct APIRequestOptions<Body: Encodable & Sendable>: Sendable {
     let requestContext: AuthRequestContext?
     let isConsentProbe: Bool
     let requiresConsent: Bool
+    let headers: [String: String]
 }
 
 enum APIError: Error, LocalizedError {

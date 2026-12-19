@@ -77,6 +77,54 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(decoded, body)
     }
 
+    func testFollowDeclaresPendingSupportAndDecodesPendingResponse() async throws {
+        URLProtocolStub.stub(json: #"{"success":true,"status":"pending"}"#, statusCode: 201)
+        let response = try await FollowService(apiClient: client).follow(username: "creator")
+        XCTAssertTrue(response.success)
+        XCTAssertEqual(response.status, "pending")
+        XCTAssertEqual(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "X-Follow-Approval"), "pending-v1")
+    }
+
+    func testFollowStatusDecodesLegacyAndPendingResponses() throws {
+        let decoder = JSONDecoder()
+        let legacy = try decoder.decode(FollowStatus.self, from: Data(#"{"isFollowing":true,"isFollowedBy":false,"followedAt":null}"#.utf8))
+        let pending = try decoder.decode(FollowStatus.self, from: Data(#"{"isFollowing":false,"isFollowedBy":false,"followedAt":null,"requestPending":true,"approvalRequired":true}"#.utf8))
+        XCTAssertTrue(legacy.isFollowing)
+        XCTAssertNil(legacy.requestPending)
+        XCTAssertFalse(pending.isFollowing)
+        XCTAssertEqual(pending.requestPending, true)
+        XCTAssertEqual(pending.approvalRequired, true)
+    }
+
+    func testProfileLocationsUseAuthenticatedRequest() async throws {
+        URLProtocolStub.stub(json: #"{"locations":[],"pagination":null}"#, statusCode: 200)
+        _ = try await FollowService(apiClient: client).getUserLocations(username: "creator")
+        XCTAssertEqual(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Authorization"), "Bearer test-access-token")
+    }
+
+    func testFollowRequestManagementUsesAuthenticatedEndpoints() async throws {
+        let service = FollowService(apiClient: client)
+        URLProtocolStub.stub(json: #"{"requests":[{"id":7,"createdAt":"2026-01-01","requester":{"username":"viewer","firstName":null,"lastName":null,"avatar":null}}],"nextCursor":5}"#, statusCode: 200)
+        let page = try await service.getFollowRequests(cursor: 10)
+        XCTAssertEqual(page.requests.first?.requester.username, "viewer")
+        XCTAssertEqual(page.nextCursor, 5)
+        XCTAssertEqual(URLProtocolStub.lastRequest?.url?.query, "cursor=10")
+        XCTAssertEqual(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Authorization"), "Bearer test-access-token")
+
+        URLProtocolStub.stub(json: #"{"success":true,"action":"approve"}"#, statusCode: 200)
+        try await service.resolveFollowRequest(id: 7, approve: true)
+        XCTAssertEqual(URLProtocolStub.lastRequest?.httpMethod, "PATCH")
+        XCTAssertEqual(URLProtocolStub.lastRequest?.url?.path, "/api/v1/users/me/follow-requests/7")
+        let body = try XCTUnwrap(URLProtocolStub.lastRequestBody)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: String])
+        XCTAssertEqual(object["action"], "approve")
+
+        URLProtocolStub.stub(json: #"{"success":true}"#, statusCode: 200)
+        try await service.removeFollower(username: "viewer")
+        XCTAssertEqual(URLProtocolStub.lastRequest?.httpMethod, "DELETE")
+        XCTAssertEqual(URLProtocolStub.lastRequest?.url?.path, "/api/v1/users/me/followers/viewer")
+    }
+
     func testPathWithoutLeadingSlashStillWorks() async throws {
         URLProtocolStub.stub(json: #"{"id":1,"name":"x"}"#, statusCode: 200)
         let _: Echo = try await client.get("api/test", authenticated: false)

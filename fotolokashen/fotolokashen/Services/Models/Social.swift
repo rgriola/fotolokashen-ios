@@ -61,6 +61,8 @@ nonisolated struct FollowStatus: Codable {
     let isFollowing: Bool
     let isFollowedBy: Bool
     let followedAt: String?
+    let requestPending: Bool?
+    let approvalRequired: Bool?
 }
 
 // MARK: - Follow Response
@@ -68,9 +70,28 @@ nonisolated struct FollowStatus: Codable {
 /// Response from POST /api/v1/users/{username}/follow
 nonisolated struct FollowResponse: Codable {
     let success: Bool
+    let status: String?
     let follower: FollowUser?
     let following: FollowUser?
     let followedAt: String?
+}
+
+nonisolated struct FollowRequestPage: Decodable {
+    let requests: [IncomingFollowRequest]
+    let nextCursor: Int?
+}
+
+nonisolated struct IncomingFollowRequest: Decodable, Identifiable {
+    let id: Int
+    let createdAt: String
+    let requester: FollowRequester
+}
+
+nonisolated struct FollowRequester: Decodable {
+    let username: String
+    let firstName: String?
+    let lastName: String?
+    let avatar: String?
 }
 
 /// Minimal user info in follow response
