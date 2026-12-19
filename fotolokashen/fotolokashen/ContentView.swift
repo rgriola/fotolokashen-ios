@@ -542,7 +542,7 @@ struct LoggedInView: View {
         }
         // Map tab navigation (from address tap in LocationDetailView)
         .onReceive(NotificationCenter.default.publisher(for: .navigateToMapTab)) { _ in
-            selectedTab = 1
+            selectedTab = 0
         }
         // Deep link navigation
         .task(id: deepLinkManager.pendingLocationId) {

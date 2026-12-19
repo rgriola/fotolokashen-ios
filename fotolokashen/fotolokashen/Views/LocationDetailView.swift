@@ -76,36 +76,11 @@ struct LocationDetailView: View {
     ///   - ownerUsername: Username of the person who saved this location
     ///   - ownerDisplayName: Display name of the owner (firstName lastName or username)
     init(socialLocation: SocialLocation, ownerUsername: String, ownerDisplayName: String) {
-        // Convert SocialLocation to Location for unified display
-        let loc = socialLocation.location
-        let synthesizedLocation = Location(
-            id: loc.id,
-            name: loc.name,
-            address: loc.address ?? "",
-            latitude: loc.lat,
-            longitude: loc.lng,
-            type: loc.type ?? "OTHER",
-            placeId: loc.placeId ?? "",
-            createdAt: socialLocation.savedAt ?? "",
-            photosCount: loc.photos?.count ?? 0,
-            thumbnailUrl: nil,
-            userSaveId: nil,
-            city: loc.city,
-            state: loc.state,
-            caption: socialLocation.caption,
-            visibility: socialLocation.visibility
-        )
-        _viewModel = State(
-            initialValue: LocationDetailViewModel(
-                location: synthesizedLocation,
-                mode: .readOnly(
-                    socialLocationId: socialLocation.id,
-                    ownerUsername: ownerUsername,
-                    ownerDisplayName: ownerDisplayName,
-                    inlinePhotos: loc.photos ?? []
-                )
-            )
-        )
+        self.init(readOnlyContext: ReadOnlyLocationContext(
+            socialLocation: socialLocation,
+            ownerUsername: ownerUsername,
+            ownerDisplayName: ownerDisplayName
+        ))
     }
 
     /// READ-ONLY MODE INITIALIZER (from ReadOnlyLocationContext)
