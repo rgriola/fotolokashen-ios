@@ -1,6 +1,6 @@
 # Map handoff verification
 
-**Last updated:** 2026-12-19 11:21 EST
+**Last updated:** 2026-12-19 11:32 EST
 
 ## Scope and result
 
@@ -48,15 +48,37 @@ xcodebuild test -scheme fotolokashen \
 The temporary harness, backend, database and simulator are not retained, so
 these commands require recreating the isolated fixture and harness.
 
+## Saved-location detail and numeric deep-link access
+
+The authenticated `GET /api/locations/{userSaveId}` endpoint checks that the
+save belongs to the viewer and applies the current location-read policy. The
+iOS owner-detail view now requires a matching response for both the save ID
+and shared location ID before showing cached detail data. It rechecks every
+30 seconds and on foreground return, hides the detail on failed, timed-out,
+or mismatched responses, and offers a retry. This same detail view is used
+from Spots, Map, and numeric location deep links, so a cached deep-link result
+cannot bypass the server check.
+
+The focused iOS run passed 18 `DeepLinkManagerTests` and 4 location-detail
+tests, including denial and stale-response cases. The end-to-end handoff test
+above was not rerun with this owner-detail gate because its read-only flow is
+separate.
+
+This does not yet remove stale owner-saved location previews from the Spots
+list or own-location Map markers after access is revoked. Those cached
+previews, background/foreground UI behavior, offline presentation, and
+private/public visibility changes need further verification.
+
 ## Remaining limits
 
 - This verifies the active, already-open handoff after follower removal, not
   private/public visibility changes, offline behavior, multi-page live
   responses, or an open handoff surviving background and foreground.
 - Native Site Assessment and contact rendering were not verified.
-- The own-saved-location and location-ID deep-link paths remain a separate
-  privacy review: `DeepLinkManager.resolveLocation` can return a cached save
-  without a fresh access check, and own-save list/detail presentation can use
-  cached `LocationStore` data. Their revocation behavior was not tested here.
+- Cached own-save list rows and own-location Map markers still depend on the
+  shared `LocationStore`; their removal after creator-access revocation has
+  not been verified. Numeric deep links can resolve cached records, but the
+  detail screen now blocks rendering until the authenticated access check
+  succeeds.
 - Release builds, real Maps credentials, physical devices, deployment and
   rollout remain outside this verification.

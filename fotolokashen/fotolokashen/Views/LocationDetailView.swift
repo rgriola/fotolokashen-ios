@@ -105,6 +105,52 @@ struct LocationDetailView: View {
     // =========================================================================
 
     var body: some View {
+        Group {
+            if isReadOnly || viewModel.hasVerifiedSavedLocationAccess {
+                detailContent
+            } else if viewModel.isLoadingDetails {
+                ProgressView("Verifying location access…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ContentUnavailableView {
+                    Label("Location unavailable", systemImage: "lock")
+                } description: {
+                    Text("This location is no longer available, or access could not be verified.")
+                } actions: {
+                    Button("Try again") {
+                        Task { await viewModel.loadUserSaveDetails() }
+                    }
+                }
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(isReadOnly || viewModel.hasVerifiedSavedLocationAccess
+            ? currentLocation.name
+            : "Location unavailable")
+        .onChange(of: viewModel.hasVerifiedSavedLocationAccess) { _, hasAccess in
+            guard !hasAccess else { return }
+            showingEditView = false
+            showingShareManagement = false
+            gallerySession = nil
+        }
+        .task(id: scenePhase) {
+            guard !isReadOnly else { return }
+            guard scenePhase == .active else {
+                viewModel.invalidateSavedLocationAccess()
+                return
+            }
+            while !Task.isCancelled {
+                await viewModel.loadUserSaveDetails()
+                do {
+                    try await Task.sleep(for: .seconds(30))
+                } catch {
+                    break
+                }
+            }
+        }
+    }
+
+    private var detailContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
 
@@ -189,14 +235,12 @@ struct LocationDetailView: View {
                 .padding()
             }
         }
-        .navigationBarTitleDisplayMode(.inline)
-        .navigationTitle(currentLocation.name)
         // ---------------------------------------------------------------------
         // Toolbar
         // ---------------------------------------------------------------------
         .toolbar {
             // OWNER MODE: Edit + Share buttons
-            if !isReadOnly {
+            if !isReadOnly && viewModel.hasVerifiedSavedLocationAccess {
                 ToolbarItem(placement: .primaryAction) {
                     HStack(spacing: 12) {
                         Button {
@@ -284,9 +328,6 @@ struct LocationDetailView: View {
         // Data Loading on Appear
         // ---------------------------------------------------------------------
         .task {
-            if !isReadOnly {
-                await viewModel.loadUserSaveDetails()
-            }
             await viewModel.loadPhotos()
             await viewModel.maintainPhotoURLsUntilCancelled()
         }

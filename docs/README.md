@@ -1,6 +1,6 @@
 # iOS Documentation Index
 
-**Last Updated**: December 19, 2026 11:21 EST
+**Last Updated**: December 19, 2026 11:32 EST
 **App Version**: 1.6.0
 
 ---
@@ -14,7 +14,7 @@
 | [IOS_PHOTO_UPLOAD_SECURITY_REVIEW.md](./IOS_PHOTO_UPLOAD_SECURITY_REVIEW.md) | Upload security audit | ✅ Current (server-mediated pipeline) |
 | [PRODUCTION_DATE_API.md](./PRODUCTION_DATE_API.md) | Production date field spec | ✅ Current |
 | [APP_ICON_SETUP.md](./APP_ICON_SETUP.md) | App icon configuration | ✅ Current |
-| [MAP_HANDOFF_VERIFICATION.md](./MAP_HANDOFF_VERIFICATION.md) | Isolated Map handoff revocation verification | ✅ Recorded |
+| [MAP_HANDOFF_VERIFICATION.md](./MAP_HANDOFF_VERIFICATION.md) | Map handoff and saved-detail access verification | ✅ Recorded; cached previews remain |
 
 ## Root-Level Docs
 
