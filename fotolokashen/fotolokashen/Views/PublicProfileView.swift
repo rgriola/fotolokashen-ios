@@ -6,14 +6,14 @@ import SwiftUI
 struct PublicProfileView: View {
     let username: String
 
+    @Environment(\.scenePhase) private var scenePhase
     private let followService = FollowService.shared
     @State private var profile: PublicUser?
     @State private var followStatus: FollowStatus?
     @State private var followersCount: Int = 0
     @State private var followingCount: Int = 0
-    @State private var locations: [SocialLocation] = []
+    @State private var locationAccess = ProfileLocationAccess()
     @State private var isLoadingProfile = true
-    @State private var isLoadingLocations = false
     @State private var isTogglingFollow = false
     @State private var errorMessage: String?
     @State private var showFollowers = false
@@ -49,6 +49,33 @@ struct PublicProfileView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await loadProfile()
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else {
+                locationAccess.hide()
+                return
+            }
+            while !Task.isCancelled {
+                let request = Task {
+                    await locationAccess.check(username: username)
+                }
+                do {
+                    try await Task.sleep(for: .seconds(30))
+                } catch {
+                    request.cancel()
+                    break
+                }
+                request.cancel()
+            }
+        }
+        .onDisappear {
+            locationAccess.hide()
+        }
+        .onChange(of: locationAccess.revision) {
+            if let selectedLocation,
+               !locationAccess.locations.contains(where: { $0.id == selectedLocation.id }) {
+                self.selectedLocation = nil
+            }
         }
         .refreshable {
             await loadProfile()
@@ -235,8 +262,8 @@ struct PublicProfileView: View {
                 Text("Public Locations")
                     .font(.subheadline)
                     .fontWeight(.semibold)
-                if !locations.isEmpty {
-                    Text("\(locations.count)")
+                if !locationAccess.locations.isEmpty {
+                    Text("\(locationAccess.locations.count)")
                         .font(.caption)
                         .foregroundStyle(Color.white)
                         .padding(.horizontal, 6)
@@ -248,11 +275,17 @@ struct PublicProfileView: View {
             }
             .padding(.horizontal, 16)
 
-            if isLoadingLocations {
+            if locationAccess.isChecking {
                 ProgressView()
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
-            } else if locations.isEmpty {
+            } else if let error = locationAccess.errorMessage {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(Color.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+            } else if locationAccess.locations.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: AppIcons.mappinSlash)
                         .font(.title2)
@@ -268,7 +301,7 @@ struct PublicProfileView: View {
                     GridItem(.flexible(), spacing: 6),
                     GridItem(.flexible(), spacing: 6)
                 ], spacing: 6) {
-                    ForEach(locations) { socialLocation in
+                    ForEach(locationAccess.locations) { socialLocation in
                         Button {
                             locationIDToRestoreFocus = socialLocation.id
                             selectedLocation = socialLocation
@@ -377,7 +410,7 @@ struct PublicProfileView: View {
         isLoadingProfile = true
         errorMessage = nil
         followStatus = nil
-        locations = []
+        locationAccess.hide()
         selectedLocation = nil
 
         do {
@@ -412,19 +445,8 @@ struct PublicProfileView: View {
     }
 
     private func loadLocations() async {
-        isLoadingLocations = true
-        do {
-            let response = try await followService.getUserLocations(username: username, page: 1, limit: 50)
-            locations = response.locations
-        } catch {
-            #if DEBUG
-            if ConfigLoader.shared.enableDebugLogging {
-                dlog("PublicProfileView", "Location loading failed")
-            }
-            #endif
-            errorMessage = error.localizedDescription
-        }
-        isLoadingLocations = false
+        guard scenePhase == .active else { return }
+        await locationAccess.check(username: username)
     }
 
     private func toggleFollow() async {
@@ -438,7 +460,7 @@ struct PublicProfileView: View {
                 if currentStatus.isFollowing {
                     followersCount = max(0, followersCount - 1)
                 }
-                locations = []
+                locationAccess.hide()
                 selectedLocation = nil
             } else {
                 let response = try await followService.follow(username: username)
