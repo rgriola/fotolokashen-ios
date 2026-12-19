@@ -25,7 +25,11 @@ struct MapView: View {
     @State private var selectedLocation: Location?
     @State private var selectedReadOnlyContext: ReadOnlyLocationContext?
     @State private var selectedFriendLocation: MapSocialLocation?
-    @State private var showFriendVerificationError = false
+    @State private var showLocationVerificationError = false
+    @State private var isMapActive = false
+    @State private var handoff: MapReadOnlyHandoff?
+    @State private var handoffPresented = false
+    @State private var handoffAccess = MapHandoffAccess()
     @State private var centerOnUserLocation = false
     @State private var focusRequest: MapFocusRequest?
     @State private var showFriendsLocations = false
@@ -56,9 +60,10 @@ struct MapView: View {
                     onSocialMarkerTap: { socialLocation in
                         guard isFriendsFeedActive, showFriendsLocations,
                               friendsAccess.contains(socialLocation) else {
-                            showFriendVerificationError = true
+                            showLocationVerificationError = true
                             return
                         }
+                        hideHandoff()
                         selectedFriendLocation = socialLocation
                         selectedReadOnlyContext = ReadOnlyLocationContext(socialLocation: socialLocation)
                     },
@@ -186,10 +191,12 @@ struct MapView: View {
         .task(id: scenePhase) {
             guard scenePhase == .active else {
                 hideFriendLocations()
+                hideHandoff()
                 return
             }
             friendsAccess.hide()
             isFriendsFeedActive = true
+            processReadOnlyHandoff()
             while !Task.isCancelled {
                 let request = Task {
                     if isFriendsFeedActive && showFriendsLocations {
@@ -205,13 +212,32 @@ struct MapView: View {
                 request.cancel()
             }
         }
-        .onDisappear {
-            hideFriendLocations()
+        .task(id: handoff?.id) {
+            guard let handoff else { return }
+            while !Task.isCancelled {
+                let request = Task { await handoffAccess.check(handoff.context) }
+                do {
+                    try await Task.sleep(for: .seconds(30))
+                } catch {
+                    request.cancel()
+                    break
+                }
+                request.cancel()
+            }
         }
-        .alert("Location unavailable", isPresented: $showFriendVerificationError) {
+        .onAppear {
+            isMapActive = true
+            processReadOnlyHandoff()
+        }
+        .onDisappear {
+            isMapActive = false
+            hideFriendLocations()
+            hideHandoff()
+        }
+        .alert("Location unavailable", isPresented: $showLocationVerificationError) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Access could not be verified. Try refreshing friends' locations.")
+            Text("This location is no longer available, or access could not be verified.")
         }
         .onChange(of: friendsAccess.revision) {
             if let selectedFriendLocation, !friendsAccess.contains(selectedFriendLocation) {
@@ -219,8 +245,31 @@ struct MapView: View {
                 self.selectedFriendLocation = nil
             }
         }
+        .onChange(of: handoffAccess.revision) {
+            guard let handoff else { return }
+            if let verified = handoffAccess.locations.first {
+                guard !handoffPresented else { return }
+                let context = ReadOnlyLocationContext(
+                    socialLocation: verified,
+                    ownerUsername: handoff.context.ownerUsername,
+                    ownerDisplayName: handoff.context.ownerDisplayName
+                )
+                handoffPresented = true
+                selectedReadOnlyContext = context
+                focusRequest = MapFocusRequest(coordinate: CLLocationCoordinate2D(
+                    latitude: context.location.latitude,
+                    longitude: context.location.longitude
+                ))
+            } else if !handoffAccess.isChecking {
+                hideHandoff()
+                showLocationVerificationError = true
+            }
+        }
         .onChange(of: selectedReadOnlyContext) { _, context in
-            if context == nil { selectedFriendLocation = nil }
+            if context == nil {
+                selectedFriendLocation = nil
+                if handoffPresented { hideHandoff() }
+            }
         }
         .onChange(of: locationStore.mapFocusLocation) { _, location in
             if let loc = location {
@@ -233,17 +282,8 @@ struct MapView: View {
                 locationStore.mapFocusLocation = nil
             }
         }
-        .onChange(of: locationStore.mapFocusReadOnlyContext) { _, context in
-            if let ctx = context {
-                shareMap.removePin()
-                selectedFriendLocation = nil
-                selectedReadOnlyContext = ctx
-                focusRequest = MapFocusRequest(coordinate: CLLocationCoordinate2D(
-                    latitude: ctx.location.latitude,
-                    longitude: ctx.location.longitude
-                ))
-                locationStore.mapFocusReadOnlyContext = nil
-            }
+        .onChange(of: locationStore.mapFocusReadOnlyContext) {
+            processReadOnlyHandoff()
         }
         .onChange(of: shareMap.pin?.id, initial: true) { _, id in
             guard let pin = shareMap.pin, pin.id == id else {
@@ -257,8 +297,10 @@ struct MapView: View {
             ), sharePinID: pin.id)
         }
     }
+}
 
-    private func hideFriendLocations() {
+private extension MapView {
+    func hideFriendLocations() {
         isFriendsFeedActive = false
         friendsAccess.hide()
         if selectedFriendLocation != nil {
@@ -267,8 +309,27 @@ struct MapView: View {
         }
     }
 
+    func processReadOnlyHandoff() {
+        guard isMapActive, scenePhase == .active,
+              let context = locationStore.mapFocusReadOnlyContext else { return }
+        locationStore.mapFocusReadOnlyContext = nil
+        shareMap.removePin()
+        hideHandoff()
+        selectedFriendLocation = nil
+        selectedReadOnlyContext = nil
+        handoff = MapReadOnlyHandoff(context: context)
+    }
+
+    func hideHandoff() {
+        let wasPresented = handoffPresented
+        handoffPresented = false
+        handoff = nil
+        handoffAccess.hide()
+        if wasPresented { selectedReadOnlyContext = nil }
+    }
+
     /// Resolves a tapped Apple Maps suggestion to a coordinate and focuses the map there.
-    private func resolveSearchSelection(_ suggestion: MKLocalSearchCompletion, id: UUID) async {
+    func resolveSearchSelection(_ suggestion: MKLocalSearchCompletion, id: UUID) async {
         do {
             guard let mapItem = try await placeSearchService.resolve(suggestion) else { return }
             guard searchResolutionID == id, !Task.isCancelled else { return }
@@ -287,6 +348,11 @@ struct MapView: View {
         }
     }
 
+}
+
+private struct MapReadOnlyHandoff: Identifiable {
+    let id = UUID()
+    let context: ReadOnlyLocationContext
 }
 
 struct MapFocusRequest {

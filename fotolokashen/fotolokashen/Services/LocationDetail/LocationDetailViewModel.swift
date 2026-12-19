@@ -176,6 +176,7 @@ final class LocationDetailViewModel {
         }
     }
     var isLoadingDetails = true
+    private(set) var hasVerifiedSavedLocationAccess = false
     // MainActor-only generations reject stale responses and superseded edit reloads.
     @ObservationIgnored private var detailRequestGeneration: UInt64 = 0
     @ObservationIgnored private var appliedEditGeneration: UInt64 = 0
@@ -452,15 +453,25 @@ final class LocationDetailViewModel {
         await loadUserSaveDetails(forEditGeneration: nil)
     }
 
+    func invalidateSavedLocationAccess() {
+        guard !mode.isReadOnly else { return }
+        detailRequestGeneration &+= 1
+        hasVerifiedSavedLocationAccess = false
+        userSaveDetails = nil
+        isLoadingDetails = false
+    }
+
     private func loadUserSaveDetails(forEditGeneration expected: UInt64?) async {
         if let expected, appliedEditGeneration != expected { return }
         guard let request = beginUserSaveDetailsRequest() else { return }
         do {
-            let response: UserSaveDetailResponse = try await APIClient.shared.get(
-                "/api/locations/\(request.userSaveID)"
-            )
+            let response: UserSaveDetailResponse = try await withTimeout(seconds: 10) {
+                try await APIClient.shared.get("/api/locations/\(request.userSaveID)")
+            }
+            guard !Task.isCancelled else { return }
             completeUserSaveDetails(response.userSave, for: request)
         } catch {
+            guard !Task.isCancelled else { return }
             guard completeUserSaveDetails(nil, for: request) else { return }
             #if DEBUG
             if ConfigLoader.shared.enableDebugLogging {
@@ -475,10 +486,14 @@ final class LocationDetailViewModel {
     func beginUserSaveDetailsRequest() -> UserSaveDetailsRequest? {
         detailRequestGeneration &+= 1
         guard !mode.isReadOnly, hasCurrentSession else {
+            hasVerifiedSavedLocationAccess = false
+            userSaveDetails = nil
             isLoadingDetails = false
             return nil
         }
         guard let userSaveId = currentLocation.userSaveId else {
+            hasVerifiedSavedLocationAccess = false
+            userSaveDetails = nil
             isLoadingDetails = false
             return nil
         }
@@ -501,13 +516,18 @@ final class LocationDetailViewModel {
               currentLocation.id == request.locationID,
               currentLocation.userSaveId == request.userSaveID else { return false }
         defer { isLoadingDetails = false }
-        guard repository.isCurrentVisibilitySnapshot(request.visibilitySnapshot) else { return false }
+        guard repository.isCurrentVisibilitySnapshot(request.visibilitySnapshot) else {
+            hasVerifiedSavedLocationAccess = false
+            userSaveDetails = nil
+            return false
+        }
 
         let validDetails = details.flatMap { details in
             details.id == request.userSaveID
                 && details.locationId == request.locationID
                 && details.location.id == request.locationID ? details : nil
         }
+        hasVerifiedSavedLocationAccess = validDetails != nil
         let visibility = repository.applyDetailVisibility(
             validDetails?.visibility,
             version: validDetails?.visibilityVersion,
@@ -518,7 +538,7 @@ final class LocationDetailViewModel {
         location.visibility = visibility
         location.visibilityVersion = repository.effectiveVisibilityVersion(for: validDetails?.unwrappedLocation ?? location)
         currentLocation = location
-        if let details = validDetails { userSaveDetails = details }
+        userSaveDetails = validDetails
         return true
     }
 

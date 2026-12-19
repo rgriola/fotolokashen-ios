@@ -30,6 +30,7 @@ final class VerifiedLocationAccess<Location, Input> {
     }
 
     func check(_ input: Input) async {
+        guard !Task.isCancelled else { return }
         generation &+= 1
         let current = generation
         isChecking = locations.isEmpty
@@ -86,5 +87,37 @@ extension VerifiedLocationAccess where Location == SocialLocation, Input == Stri
 
     func check(username: String) async {
         await check(username)
+    }
+}
+
+typealias MapHandoffAccess = VerifiedLocationAccess<SocialLocation, ReadOnlyLocationContext>
+
+extension VerifiedLocationAccess where Location == SocialLocation, Input == ReadOnlyLocationContext {
+    convenience init(timeout: Duration = .seconds(10)) {
+        self.init(timeout: timeout) { context in
+            try await Self.loadHandoff(context) { username, page in
+                try await FollowService.shared.getUserLocations(username: username, page: page, limit: 100)
+            }
+        }
+    }
+
+    static func loadHandoff(
+        _ context: ReadOnlyLocationContext,
+        fetchPage: @MainActor (String, Int) async throws -> UserLocationsResponse
+    ) async throws -> [SocialLocation] {
+        guard !context.ownerUsername.isEmpty else { throw APIError.invalidResponse }
+        var page = 1
+        while true {
+            try Task.checkCancellation()
+            let response = try await fetchPage(context.ownerUsername, page)
+            if let match = response.locations.first(where: { $0.location.id == context.location.id }) {
+                return [match]
+            }
+            guard let pagination = response.pagination, pagination.page == page else {
+                throw APIError.invalidResponse
+            }
+            guard page < pagination.totalPages else { return [] }
+            page += 1
+        }
     }
 }

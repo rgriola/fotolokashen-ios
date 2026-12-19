@@ -15,6 +15,33 @@ struct ReadOnlyLocationContext: Identifiable, Equatable {
 }
 
 extension ReadOnlyLocationContext {
+    init(socialLocation: SocialLocation, ownerUsername: String, ownerDisplayName: String) {
+        let loc = socialLocation.location
+        self.init(
+            id: socialLocation.id,
+            location: Location(
+                id: loc.id,
+                name: loc.name,
+                address: loc.address ?? "",
+                latitude: loc.lat,
+                longitude: loc.lng,
+                type: loc.type ?? "OTHER",
+                placeId: loc.placeId ?? "",
+                createdAt: socialLocation.savedAt ?? "",
+                photosCount: loc.photos?.count ?? 0,
+                thumbnailUrl: nil,
+                userSaveId: nil,
+                city: loc.city,
+                state: loc.state,
+                caption: socialLocation.caption,
+                visibility: socialLocation.visibility
+            ),
+            ownerUsername: ownerUsername,
+            ownerDisplayName: ownerDisplayName,
+            photos: loc.photos ?? []
+        )
+    }
+
     /// Synthesizes a read-only context from a friend's/public `MapSocialLocation`.
     /// Shared by the Map screen and My Spots list so both navigate to the same read-only detail view.
     init(socialLocation: MapSocialLocation) {

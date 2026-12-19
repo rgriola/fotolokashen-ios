@@ -1,9 +1,60 @@
+@testable import fotolokashen
 import Foundation
 import Testing
-@testable import fotolokashen
 
 @Suite("Location detail signed photo refresh")
 struct LocationDetailPhotoRefreshTests {
+    @Test("Owner detail requires a matching server response and hides access failures")
+    @MainActor
+    func ownerDetailRequiresVerifiedSaveAccess() throws {
+        let location = makeLocation(id: 741, saveID: 901)
+        let viewModel = LocationDetailViewModel(
+            location: location,
+            mode: .owner,
+            repository: LocationRepository()
+        )
+
+        #expect(!viewModel.hasVerifiedSavedLocationAccess)
+        let initialRequest = try #require(viewModel.beginUserSaveDetailsRequest())
+        #expect(viewModel.completeUserSaveDetails(
+            UserSaveWithLocation(
+                id: 901, userId: 301, locationId: 741, location: location,
+                savedAt: nil, color: nil, isFavorite: nil, personalRating: nil,
+                caption: nil, tags: nil, visibility: .public
+            ),
+            for: initialRequest
+        ))
+        #expect(viewModel.hasVerifiedSavedLocationAccess)
+
+        let refreshRequest = try #require(viewModel.beginUserSaveDetailsRequest())
+        #expect(viewModel.completeUserSaveDetails(nil, for: refreshRequest))
+        #expect(!viewModel.hasVerifiedSavedLocationAccess)
+        #expect(viewModel.userSaveDetails == nil)
+    }
+
+    @Test("A stale save response cannot reauthorize an owner detail")
+    @MainActor
+    func staleSaveResponseCannotRestoreAccess() throws {
+        let location = makeLocation(id: 742, saveID: 902)
+        let viewModel = LocationDetailViewModel(
+            location: location,
+            mode: .owner,
+            repository: LocationRepository()
+        )
+        let staleRequest = try #require(viewModel.beginUserSaveDetailsRequest())
+        let currentRequest = try #require(viewModel.beginUserSaveDetailsRequest())
+        let details = UserSaveWithLocation(
+            id: 902, userId: 301, locationId: 742, location: location,
+            savedAt: nil, color: nil, isFavorite: nil, personalRating: nil,
+            caption: nil, tags: nil, visibility: .public
+        )
+
+        #expect(!viewModel.completeUserSaveDetails(details, for: staleRequest))
+        #expect(!viewModel.hasVerifiedSavedLocationAccess)
+        #expect(viewModel.completeUserSaveDetails(details, for: currentRequest))
+        #expect(viewModel.hasVerifiedSavedLocationAccess)
+    }
+
     @Test("Owner refresh fetches the requested location and replaces expired signed URLs")
     @MainActor
     func ownerRefreshReplacesExpiredPhotoURLs() async {
@@ -63,7 +114,7 @@ struct LocationDetailPhotoRefreshTests {
     }
 
     @MainActor
-    private func makeLocation(id: Int) -> Location {
+    private func makeLocation(id: Int, saveID: Int? = nil) -> Location {
         Location(
             id: id,
             name: "Synthetic location",
@@ -73,7 +124,8 @@ struct LocationDetailPhotoRefreshTests {
             type: "BROLL",
             createdAt: "2026-12-03T00:00:00Z",
             photosCount: nil,
-            thumbnailUrl: nil
+            thumbnailUrl: nil,
+            userSaveId: saveID
         )
     }
 
