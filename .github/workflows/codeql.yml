@@ -26,6 +26,20 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Verify Xcode 26
+        shell: bash
+        run: |
+          echo "DEVELOPER_DIR: ${DEVELOPER_DIR:-<default>}"
+          if ! version="$(xcodebuild -version)"; then
+            echo "::error::Failed to determine the selected Xcode version"
+            exit 1
+          fi
+          printf '%s\n' "$version"
+          first_line="${version%%$'\n'*}"
+          if [[ ! "$first_line" =~ ^Xcode[[:space:]]+26([.]|$) ]]; then
+            echo "::error::Xcode 26 is required"
+            exit 1
+          fi
       - name: Prepare nonproduction configuration
         run: bash .github/scripts/prepare-ios-ci.sh
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
