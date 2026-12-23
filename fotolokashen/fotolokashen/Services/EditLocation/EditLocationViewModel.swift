@@ -96,6 +96,7 @@ final class EditLocationViewModel {
     static let nameLimit = 50
     static let textLimit200 = 200
     static let textLimit500 = 500
+    static let textLimit2000 = 2000
 
     // MARK: - Init
 
@@ -200,36 +201,39 @@ final class EditLocationViewModel {
 
     private func applyLimits() {
         if locationName.count > Self.nameLimit { locationName = String(locationName.prefix(Self.nameLimit)) }
-        if details.count > Self.textLimit500 { details = String(details.prefix(Self.textLimit500)) }
-        if productionNotes.count > Self.textLimit500 { productionNotes = String(productionNotes.prefix(Self.textLimit500)) }
-        if entryPoint.count > Self.textLimit200 { entryPoint = String(entryPoint.prefix(Self.textLimit200)) }
-        if parking.count > Self.textLimit200 { parking = String(parking.prefix(Self.textLimit200)) }
-        if access.count > Self.textLimit200 { access = String(access.prefix(Self.textLimit200)) }
-        if notes.count > Self.textLimit500 { notes = String(notes.prefix(Self.textLimit500)) }
-        if caption.count > Self.textLimit200 { caption = String(caption.prefix(Self.textLimit200)) }
+        if details != (location.details ?? "") && details.count > Self.textLimit2000 { details = String(details.prefix(Self.textLimit2000)) }
+        if productionNotes != (location.productionNotes ?? "") && productionNotes.count > Self.textLimit2000 { productionNotes = String(productionNotes.prefix(Self.textLimit2000)) }
+        if entryPoint != (location.entryPoint ?? "") && entryPoint.count > Self.textLimit200 { entryPoint = String(entryPoint.prefix(Self.textLimit200)) }
+        if parking != (location.parking ?? "") && parking.count > Self.textLimit200 { parking = String(parking.prefix(Self.textLimit200)) }
+        if access != (location.access ?? "") && access.count > Self.textLimit200 { access = String(access.prefix(Self.textLimit200)) }
+        if notes != (location.notes ?? "") && notes.count > Self.textLimit500 { notes = String(notes.prefix(Self.textLimit500)) }
+        if caption != (location.caption ?? "") && caption.count > Self.textLimit200 { caption = String(caption.prefix(Self.textLimit200)) }
     }
 
     /// Build a PATCH body without changing an untouched visibility or production day.
     func makeUpdateRequest() -> UpdateLocationRequest {
         let originalDay = location.productionDate.map(ProductionDate.canonical)
         let selectedDay = hasProductionDate ? ProductionDate.canonical(productionDate) : nil
+        func changedText(_ value: String, from original: String?) -> String? {
+            value == (original ?? "") ? nil : value
+        }
 
         var request = UpdateLocationRequest(
-            name: locationName,
-            notes: notes.isEmpty ? nil : notes,
-            type: locationType,
+            name: locationName == location.name ? nil : locationName,
+            notes: changedText(notes, from: location.notes),
+            type: locationType == (location.type ?? "OTHER") ? nil : locationType,
             productionDate: selectedDay != originalDay ? selectedDay : nil,
-            productionNotes: productionNotes.isEmpty ? nil : productionNotes,
-            entryPoint: entryPoint.isEmpty ? nil : entryPoint,
-            parking: parking.isEmpty ? nil : parking,
-            access: access.isEmpty ? nil : access,
-            indoorOutdoor: indoorOutdoor.isEmpty ? nil : indoorOutdoor,
-            isPermanent: isPermanent,
-            details: details.isEmpty ? nil : details,   // Round-trip the iOS Create form Details field
-            tags: parsedTags.isEmpty ? nil : parsedTags,
-            isFavorite: isFavorite,
-            personalRating: personalRating > 0 ? personalRating : nil,
-            color: color.isEmpty ? nil : color,
+            productionNotes: changedText(productionNotes, from: location.productionNotes),
+            entryPoint: changedText(entryPoint, from: location.entryPoint),
+            parking: changedText(parking, from: location.parking),
+            access: changedText(access, from: location.access),
+            indoorOutdoor: changedText(indoorOutdoor, from: location.indoorOutdoor),
+            isPermanent: isPermanent == (location.isPermanent ?? false) ? nil : isPermanent,
+            details: changedText(details, from: location.details),
+            tags: parsedTags == (location.tags ?? []) ? nil : parsedTags,
+            isFavorite: isFavorite == (location.isFavorite ?? false) ? nil : isFavorite,
+            personalRating: personalRating == (location.personalRating ?? 0) ? nil : personalRating,
+            color: changedText(color, from: location.color),
             visibility: visibilityWasEdited && visibility?.isConfirmed == true ? visibility : nil,
             expectedVisibilityVersion: visibilityWasEdited ? location.visibilityVersion : nil,
             expectedUserSaveId: visibilityWasEdited ? location.userSaveId : nil

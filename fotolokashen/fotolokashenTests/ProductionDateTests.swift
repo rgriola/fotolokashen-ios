@@ -307,7 +307,7 @@ final class ProductionDateEditFlowTests: XCTestCase {
         XCTAssertNil(unchangedPayload["notes"])
         XCTAssertNil(unchangedPayload["details"])
         XCTAssertNil(unchangedPayload["tags"])
-        XCTAssertEqual(unchangedPayload["isFavorite"] as? Bool, false)
+        XCTAssertNil(unchangedPayload["isFavorite"], "An unchanged favorite must not be sent")
         XCTAssertNil(unchangedPayload["visibility"])
 
         viewModel.productionDate = try XCTUnwrap(ProfileDate.calendar.date(from: DateComponents(

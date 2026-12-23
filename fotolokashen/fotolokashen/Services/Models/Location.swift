@@ -63,6 +63,62 @@ extension KeyedEncodingContainer {
     }
 }
 
+nonisolated struct SiteAssessment: Codable, Equatable, Sendable {
+    var lighting: String?
+    var power: String?
+    var facilities: String?
+    var camera: String?
+    var lodging: String?
+    var parking: String?
+    var access: String?
+    var entryPoint: String?
+    var operatingHours: String?
+}
+
+nonisolated enum SiteAssessmentAvailability: Codable, Equatable, Sendable {
+    case unavailable
+    case empty
+    case available(SiteAssessment)
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .empty
+        } else {
+            self = .available(try container.decode(SiteAssessment.self))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .unavailable:
+            throw EncodingError.invalidValue(self, .init(
+                codingPath: encoder.codingPath,
+                debugDescription: "Unavailable site assessment must be omitted."
+            ))
+        case .empty:
+            try container.encodeNil()
+        case .available(let assessment):
+            try container.encode(assessment)
+        }
+    }
+}
+
+extension KeyedDecodingContainer {
+    nonisolated func decode(_ type: SiteAssessmentAvailability.Type, forKey key: Key) throws -> SiteAssessmentAvailability {
+        guard contains(key) else { return .unavailable }
+        return try decodeIfPresent(type, forKey: key) ?? .empty
+    }
+}
+
+extension KeyedEncodingContainer {
+    nonisolated mutating func encode(_ value: SiteAssessmentAvailability, forKey key: Key) throws {
+        guard value != .unavailable else { return }
+        try encodeIfPresent(value, forKey: key)
+    }
+}
+
 /// Visibility of an individual save. Unknown or malformed values fail closed
 /// without claiming that the server confirmed the private setting.
 nonisolated struct LocationVisibility: Hashable, Codable, CaseIterable, Sendable {
@@ -145,6 +201,7 @@ nonisolated struct Location: Codable, Identifiable {
     let indoorOutdoor: String?
     let isPermanent: Bool?
     let details: String?         // Location details (free-text from iOS Create form)
+    let siteAssessment: SiteAssessmentAvailability
 
     // MARK: - Address Components
 
@@ -196,7 +253,7 @@ nonisolated struct Location: Codable, Identifiable {
         case bestTimeOfDay, contactPerson, contactPhone, operatingHours, permitCost, permitRequired, restrictions
         case id, placeId, name, address, lat, lng, type, notes, rating
         case productionDateValue = "productionDate"
-        case createdAt, photos, productionNotes, entryPoint, parking, access, indoorOutdoor, isPermanent, details
+        case createdAt, photos, productionNotes, entryPoint, parking, access, indoorOutdoor, isPermanent, details, siteAssessment
         case street, number, city, state, zipcode, userSaveId, color, isFavorite, personalRating, caption, tags
         case visibility, visibilityVersion, groupId, creator
     }
@@ -234,7 +291,8 @@ nonisolated struct Location: Codable, Identifiable {
         tags: [String]? = nil,
         visibility: LocationVisibility? = nil,
         visibilityVersion: Int? = nil,
-        creator: Creator? = nil
+        creator: Creator? = nil,
+        siteAssessment: SiteAssessmentAvailability = .unavailable
     ) {
         self.id = id
         self.name = name
@@ -256,6 +314,7 @@ nonisolated struct Location: Codable, Identifiable {
         self.indoorOutdoor = indoorOutdoor
         self.isPermanent = isPermanent
         self.details = details
+        self.siteAssessment = siteAssessment
         self.street = street
         self.number = number
         self.city = city
@@ -556,6 +615,29 @@ nonisolated struct CreateLocationRequest: Codable {
     let city: String?
     let state: String?
     let zipcode: String?
+    var number: String?
+    var productionNotes: String?
+    var entryPoint: String?
+    var parking: String?
+    var access: String?
+    var indoorOutdoor: String?
+    var operatingHours: String?
+    var contactPerson: String?
+    var contactPhone: String?
+    var permitRequired: Bool?
+    var permitCost: Double?
+    var restrictions: String?
+    var tags: [String]?
+    var siteAssessment: SiteAssessment?
+
+    private enum CodingKeys: String, CodingKey {
+        case placeId, name, address
+        case latitude = "lat"
+        case longitude = "lng"
+        case type, notes, rating, productionDate, details, street, city, state, zipcode, number
+        case productionNotes, entryPoint, parking, access, indoorOutdoor, operatingHours
+        case contactPerson, contactPhone, permitRequired, permitCost, restrictions, tags, siteAssessment
+    }
 }
 
 // MARK: - Create Location Response
@@ -569,6 +651,11 @@ nonisolated struct UserSaveResponse: Codable {
     let userId: Int
     let locationId: Int
     let location: Location
+    var color: String?
+    var isFavorite: Bool?
+    var personalRating: Double?
+    var caption: String?
+    var tags: [String]?
     var visibility: LocationVisibility? = nil
     var visibilityVersion: Int?
 
@@ -576,6 +663,11 @@ nonisolated struct UserSaveResponse: Codable {
     var unwrappedLocation: Location {
         var unwrapped = location
         unwrapped.userSaveId = id
+        unwrapped.color = color
+        unwrapped.isFavorite = isFavorite
+        unwrapped.personalRating = personalRating
+        unwrapped.caption = caption
+        unwrapped.tags = tags
         unwrapped.visibility = visibility
         unwrapped.visibilityVersion = visibilityVersion
         return unwrapped
@@ -602,6 +694,15 @@ nonisolated struct UpdateLocationRequest: Codable {
     var indoorOutdoor: String?
     var isPermanent: Bool?
     var details: String?       // Free-text "Details" field from iOS Create form
+    var operatingHours: String?
+    var contactPerson: String?
+    var contactPhone: String?
+    var permitRequired: Bool?
+    var permitCost: Double? {
+        didSet { shouldClearPermitCost = false }
+    }
+    var restrictions: String?
+    var siteAssessment: SiteAssessment?
     // Address components
     var street: String?
     var number: String?
@@ -618,16 +719,23 @@ nonisolated struct UpdateLocationRequest: Codable {
     var expectedUserSaveId: Int?
 
     var shouldClearProductionDate = false
+    var shouldClearPermitCost = false
 
     mutating func clearProductionDate() {
         productionDate = nil
         shouldClearProductionDate = true
     }
 
+    mutating func clearPermitCost() {
+        permitCost = nil
+        shouldClearPermitCost = true
+    }
+
     private enum CodingKeys: String, CodingKey {
         case name, notes, rating, type, productionDate, productionNotes, entryPoint, parking, access
         case indoorOutdoor, isPermanent, details, street, number, city, state, zipcode, tags
         case isFavorite, personalRating, color, visibility, expectedVisibilityVersion, expectedUserSaveId
+        case operatingHours, contactPerson, contactPhone, permitRequired, permitCost, restrictions, siteAssessment
     }
 
     func encode(to encoder: Encoder) throws {
@@ -648,6 +756,17 @@ nonisolated struct UpdateLocationRequest: Codable {
         try container.encodeIfPresent(indoorOutdoor, forKey: .indoorOutdoor)
         try container.encodeIfPresent(isPermanent, forKey: .isPermanent)
         try container.encodeIfPresent(details, forKey: .details)
+        try container.encodeIfPresent(operatingHours, forKey: .operatingHours)
+        try container.encodeIfPresent(contactPerson, forKey: .contactPerson)
+        try container.encodeIfPresent(contactPhone, forKey: .contactPhone)
+        try container.encodeIfPresent(permitRequired, forKey: .permitRequired)
+        if shouldClearPermitCost {
+            try container.encodeNil(forKey: .permitCost)
+        } else {
+            try container.encodeIfPresent(permitCost, forKey: .permitCost)
+        }
+        try container.encodeIfPresent(restrictions, forKey: .restrictions)
+        try container.encodeIfPresent(siteAssessment, forKey: .siteAssessment)
         try container.encodeIfPresent(street, forKey: .street)
         try container.encodeIfPresent(number, forKey: .number)
         try container.encodeIfPresent(city, forKey: .city)
@@ -683,6 +802,17 @@ extension UpdateLocationRequest {
         indoorOutdoor = try container.decodeIfPresent(String.self, forKey: .indoorOutdoor)
         isPermanent = try container.decodeIfPresent(Bool.self, forKey: .isPermanent)
         details = try container.decodeIfPresent(String.self, forKey: .details)
+        operatingHours = try container.decodeIfPresent(String.self, forKey: .operatingHours)
+        contactPerson = try container.decodeIfPresent(String.self, forKey: .contactPerson)
+        contactPhone = try container.decodeIfPresent(String.self, forKey: .contactPhone)
+        permitRequired = try container.decodeIfPresent(Bool.self, forKey: .permitRequired)
+        if container.contains(.permitCost), try container.decodeNil(forKey: .permitCost) {
+            clearPermitCost()
+        } else {
+            permitCost = try container.decodeIfPresent(Double.self, forKey: .permitCost)
+        }
+        restrictions = try container.decodeIfPresent(String.self, forKey: .restrictions)
+        siteAssessment = try container.decodeIfPresent(SiteAssessment.self, forKey: .siteAssessment)
         street = try container.decodeIfPresent(String.self, forKey: .street)
         number = try container.decodeIfPresent(String.self, forKey: .number)
         city = try container.decodeIfPresent(String.self, forKey: .city)

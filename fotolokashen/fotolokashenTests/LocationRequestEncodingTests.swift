@@ -27,6 +27,158 @@ nonisolated final class LocationRequestEncodingTests: XCTestCase {
         XCTAssertNil(payload["visibility"])
     }
 
+    func testCreateRequestUsesCanonicalCoordinatesAndIncludesWebFields() throws {
+        var request = CreateLocationRequest(
+            placeId: "place-1", name: "Spot", address: "Street", latitude: 1, longitude: 2,
+            type: "BROLL", notes: nil, rating: nil, productionDate: "2026-12-23",
+            details: nil, street: nil, city: nil, state: nil, zipcode: nil
+        )
+        request.productionNotes = "Notes"
+        request.contactPhone = "01234"
+        request.permitRequired = false
+        request.permitCost = 0
+        request.tags = ["scout"]
+        request.siteAssessment = SiteAssessment(lighting: "Morning")
+
+        let data = try JSONEncoder().encode(request)
+        let payload = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(payload["lat"] as? Double, 1)
+        XCTAssertEqual(payload["lng"] as? Double, 2)
+        XCTAssertNil(payload["latitude"])
+        XCTAssertNil(payload["longitude"])
+        XCTAssertEqual(payload["productionNotes"] as? String, "Notes")
+        XCTAssertEqual(payload["contactPhone"] as? String, "01234")
+        XCTAssertEqual(payload["permitRequired"] as? Bool, false)
+        XCTAssertEqual(payload["permitCost"] as? Double, 0)
+        XCTAssertEqual(payload["tags"] as? [String], ["scout"])
+        XCTAssertEqual((payload["siteAssessment"] as? [String: Any])?["lighting"] as? String, "Morning")
+    }
+
+    func testUpdateRequestEncodesClearZeroFalseAndNestedAssessment() throws {
+        var request = UpdateLocationRequest()
+        request.productionNotes = ""
+        request.tags = []
+        request.permitRequired = false
+        request.permitCost = 0
+        request.siteAssessment = SiteAssessment(lighting: "")
+        var payload = try encodedPayload(request)
+        XCTAssertEqual(payload["productionNotes"] as? String, "")
+        XCTAssertEqual(payload["tags"] as? [String], [])
+        XCTAssertEqual(payload["permitRequired"] as? Bool, false)
+        XCTAssertEqual(payload["permitCost"] as? Double, 0)
+        XCTAssertEqual((payload["siteAssessment"] as? [String: Any])?["lighting"] as? String, "")
+
+        request.clearPermitCost()
+        payload = try encodedPayload(request)
+        XCTAssertTrue(payload["permitCost"] is NSNull)
+        let decoded = try JSONDecoder().decode(UpdateLocationRequest.self, from: JSONEncoder().encode(request))
+        XCTAssertTrue(try encodedPayload(decoded)["permitCost"] is NSNull)
+        request.permitCost = 0
+        XCTAssertEqual(try encodedPayload(request)["permitCost"] as? Double, 0)
+    }
+
+    func testAssessmentAvailabilityDistinguishesOmittedNullAndObject() throws {
+        let cases: [(String, SiteAssessmentAvailability)] = [
+            ("", .unavailable),
+            (#","siteAssessment":null"#, .empty),
+            (#","siteAssessment":{"lighting":"Morning","power":null}"#, .available(SiteAssessment(lighting: "Morning")))
+        ]
+        for (field, expected) in cases {
+            let json = #"{"id":1,"name":"Spot","lat":1,"lng":2,"createdAt":"2026-01-01T00:00:00Z"\#(field)}"#
+            let location = try JSONDecoder().decode(Location.self, from: Data(json.utf8))
+            XCTAssertEqual(location.siteAssessment, expected)
+            let data = try JSONEncoder().encode(location)
+            let payload = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            switch expected {
+            case .unavailable: XCTAssertNil(payload["siteAssessment"])
+            case .empty: XCTAssertTrue(payload["siteAssessment"] is NSNull)
+            case .available: XCTAssertEqual((payload["siteAssessment"] as? [String: Any])?["lighting"] as? String, "Morning")
+            }
+        }
+    }
+
+    func testCreateResponsePreservesSaveFields() throws {
+        let json = """
+        {"userSave":{"id":7,"userId":8,"locationId":1,"tags":["scout"],
+         "isFavorite":true,"caption":"Stored","personalRating":4,
+         "location":{"id":1,"name":"Spot","lat":1,"lng":2,"createdAt":"2026-01-01T00:00:00Z"}}}
+        """
+        let location = try JSONDecoder().decode(CreateLocationResponse.self, from: Data(json.utf8))
+            .userSave.unwrappedLocation
+        XCTAssertEqual(location.userSaveId, 7)
+        XCTAssertEqual(location.tags, ["scout"])
+        XCTAssertEqual(location.isFavorite, true)
+        XCTAssertEqual(location.caption, "Stored")
+        XCTAssertEqual(location.personalRating, 4)
+    }
+
+    @MainActor
+    func testEditOmitsUnchangedFieldsAndExplicitlyClearsExistingFields() throws {
+        let json = """
+        {"id":1,"name":"Spot","lat":1,"lng":2,"createdAt":"2026-01-01T00:00:00Z",
+         "productionNotes":"Existing","parking":"Street","details":"Details",
+         "tags":["first"],"isFavorite":true}
+        """
+        let location = try JSONDecoder().decode(Location.self, from: Data(json.utf8))
+        let edit = EditLocationViewModel(location: location)
+        XCTAssertTrue(try encodedPayload(edit.makeUpdateRequest()).isEmpty)
+
+        edit.productionNotes = ""
+        edit.parking = ""
+        edit.details = ""
+        edit.tagsText = ""
+        edit.isFavorite = false
+        let payload = try encodedPayload(edit.makeUpdateRequest())
+        XCTAssertEqual(payload["productionNotes"] as? String, "")
+        XCTAssertEqual(payload["parking"] as? String, "")
+        XCTAssertEqual(payload["details"] as? String, "")
+        XCTAssertEqual(payload["tags"] as? [String], [])
+        XCTAssertEqual(payload["isFavorite"] as? Bool, false)
+        XCTAssertNil(payload["isPermanent"])
+    }
+
+    @MainActor
+    func testSaveDoesNotTruncateUnchangedLegacyValues() throws {
+        let longParking = String(repeating: "p", count: 250)
+        let longNotes = String(repeating: "n", count: 1000)
+        let location = Location(
+            id: 1, name: "Spot", address: "Street", latitude: 1, longitude: 2,
+            type: "BROLL", createdAt: "2026-01-01T00:00:00Z", photosCount: nil,
+            thumbnailUrl: nil, productionNotes: longNotes, parking: longParking
+        )
+        let edit = EditLocationViewModel(location: location)
+        edit.locationName = "Changed"
+        let prepared = try XCTUnwrap(edit.beginSave())
+        XCTAssertEqual(edit.parking, longParking)
+        XCTAssertEqual(edit.productionNotes, longNotes)
+        XCTAssertNil(prepared.request.parking)
+        XCTAssertNil(prepared.request.productionNotes)
+    }
+
+    @MainActor
+    func testMetadataOnlyUpdatePreservesExistingSaveFields() {
+        var original = Location(
+            id: 1, name: "Spot", address: "Street", latitude: 1, longitude: 2,
+            type: "BROLL", createdAt: "2026-01-01T00:00:00Z", photosCount: nil,
+            thumbnailUrl: nil, userSaveId: 7
+        )
+        original.tags = ["scout"]
+        original.isFavorite = true
+        original.caption = "Existing"
+        original.personalRating = 4
+        let updated = Location(
+            id: 1, name: "Updated", address: "Street", latitude: 1, longitude: 2,
+            type: "BROLL", createdAt: "2026-01-01T00:00:00Z", photosCount: nil, thumbnailUrl: nil
+        )
+        let repository = LocationRepository()
+        let result = repository.applyLocationUpdate(updated, for: original, since: repository.visibilitySnapshot())
+        XCTAssertEqual(result.userSaveId, 7)
+        XCTAssertEqual(result.tags, ["scout"])
+        XCTAssertEqual(result.isFavorite, true)
+        XCTAssertEqual(result.caption, "Existing")
+        XCTAssertEqual(result.personalRating, 4)
+    }
+
     func testUpdateRequestEncodesEachCanonicalVisibility() throws {
         let cases: [(LocationVisibility, String)] = [
             (.public, "public"),

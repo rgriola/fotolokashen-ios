@@ -321,6 +321,7 @@ final class LocationViewModelTests: XCTestCase {
         let big50 = String(repeating: "a", count: 100)
         let big200 = String(repeating: "b", count: 300)
         let big500 = String(repeating: "c", count: 700)
+        let big2000 = String(repeating: "d", count: 2200)
 
         vm.locationName = big50
         vm.entryPoint = big200
@@ -328,7 +329,7 @@ final class LocationViewModelTests: XCTestCase {
         vm.access = big200
         vm.caption = big200
         vm.notes = big500
-        vm.productionNotes = big500
+        vm.productionNotes = big2000
         vm.enforceLimits()
 
         XCTAssertEqual(vm.locationName.count, EditLocationViewModel.nameLimit)
@@ -337,7 +338,7 @@ final class LocationViewModelTests: XCTestCase {
         XCTAssertEqual(vm.access.count, EditLocationViewModel.textLimit200)
         XCTAssertEqual(vm.caption.count, EditLocationViewModel.textLimit200)
         XCTAssertEqual(vm.notes.count, EditLocationViewModel.textLimit500)
-        XCTAssertEqual(vm.productionNotes.count, EditLocationViewModel.textLimit500)
+        XCTAssertEqual(vm.productionNotes.count, EditLocationViewModel.textLimit2000)
     }
 
     // MARK: - EditLocationViewModel — photo deletion bookkeeping

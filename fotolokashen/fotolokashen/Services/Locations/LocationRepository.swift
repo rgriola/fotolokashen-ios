@@ -522,6 +522,7 @@ extension LocationRepository {
             result.visibility = nil
             return result
         }
+        let returnedSave = result.userSaveId != nil
         let expectedSaveID = location.userSaveId ?? cachedSaveID(for: location.id)
         if result.userSaveId == nil { result.userSaveId = expectedSaveID }
         guard result.id == location.id,
@@ -532,6 +533,13 @@ extension LocationRepository {
         }
         var target = location
         if target.userSaveId == nil { target.userSaveId = result.userSaveId }
+        if !returnedSave {
+            result.color = location.color
+            result.isFavorite = location.isFavorite
+            result.personalRating = location.personalRating
+            result.caption = location.caption
+            result.tags = location.tags
+        }
         let resolved = resolveVisibility(
             result.visibility, version: result.visibilityVersion, for: target, since: snapshot
         )
