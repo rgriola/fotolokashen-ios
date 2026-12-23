@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 23, 2026, 10:48 AM EST
+**Last updated:** December 23, 2026, 12:03 PM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -32,6 +32,68 @@ Preserve the distinction between location IDs and user-save IDs. Web forms do
 not expose every database field in every workflow; implement parity with actual
 web screens rather than adding all database columns to the forms.
 
+### Field and contract matrix
+
+The create and edit columns refer to the current web forms, not everything
+accepted by the API. Detail fields are shown when present and authorized.
+The iOS notes describe current implementation, not completed parity.
+
+| Web field | Create / edit | Detail | Contract and current iOS gap |
+| --- | --- | --- | --- |
+| Location name | Required / required | Yes | Nonempty, max 50; iOS supports it. |
+| Type | Required / required | Yes | Web filters admin-only types by role; iOS create/edit currently use standard types. |
+| Address and coordinates | Selected location / read-only | Yes, with map navigation | Create requires address, place ID and `lat`/`lng`; iOS currently requires photo GPS. Manual photo-location correction is Phase 2, not photo-optional map creation. |
+| Production date | Optional / optional | If set | Calendar day `YYYY-MM-DD`; clear with null. iOS already models calendar dates. |
+| Production notes | Optional / optional | If set | Max 2,000; empty text or null clears. iOS edits it but does not collect it on create. |
+| Tags | Optional / optional | If present | Max 20, each 1–25 characters; web control rejects duplicates and permits letters, numbers, whitespace and hyphens. `[]` clears. iOS has an edit control; create and validation need alignment. |
+| Environment | Optional / optional | If set | `indoor`, `outdoor`, `both` or null; iOS supports editing, not creation. |
+| Contact person | Optional / optional | If authorized | Max 100; empty text or null clears. iOS detail supports it, forms do not. |
+| Contact phone | Optional / optional | If authorized; callable on web | Text, max 50; empty text or null clears. iOS detail supports it, forms do not. |
+| Permit required | Optional / optional | Yes/no when present | Boolean; `false` must be preserved. iOS detail currently only shows yes; forms need controls. |
+| Permit cost | Optional / optional | When greater than zero | Nonnegative finite number; null clears and zero must be preserved. iOS detail supports it; forms need controls. |
+| Restrictions | Optional / optional | If set | Max 2,000; empty text or null clears. iOS detail supports it; forms do not. |
+| Lighting | When assessment available / same | If authorized and set | `siteAssessment.lighting`, max 2,000. iOS has model support but no form or detail control. |
+| Power | When assessment available / same | If authorized and set | `siteAssessment.power`, max 2,000. iOS has model support but no form or detail control. |
+| Facilities | When assessment available / same | If authorized and set | `siteAssessment.facilities`, max 2,000. iOS has model support but no form or detail control. |
+| Camera department | When assessment available / same | If authorized and set | `siteAssessment.camera`, max 2,000. iOS has model support but no form or detail control. |
+| Lodging | When assessment available / same | If authorized and set | `siteAssessment.lodging`, max 2,000. iOS has model support but no form or detail control. |
+| Parking | Optional / optional | If set | Web form max 200; iOS edits and displays it but does not collect it on create. Preserve unchanged legacy over-limit text. |
+| Entry point | Optional / optional | If set | Web form max 200; iOS edits and displays it but does not collect it on create. Preserve unchanged legacy over-limit text. |
+| Access | Optional / optional | If set | Web form max 200; iOS edits and displays it but does not collect it on create. Preserve unchanged legacy over-limit text. |
+| Operating hours | Optional / optional | If set | Max 500; iOS detail supports it, forms do not. |
+| Best time of day | Not in current forms | If set | Existing iOS detail supports it; preserve existing values. |
+| Shared contacts | Not in current forms | If returned and authorized | Name, role, email, phone and notes; do not infer availability from an absent or redacted response. |
+| Creator, dates and IDs | Not editable fields | Saved-by, created, modified, saved, location ID and place ID where returned | Inventory responses and avoid confusing location and save identifiers. |
+| Photos | Add on create; add, caption, choose primary and stage deletion on edit | Gallery, captions, metadata, primary indicator | Max 25. Web edit caption control allows 100 characters; iOS edit currently only stages deletion. API response metadata differs by read path. |
+| Visibility | Managed through sharing rather than shared web form | Badge when known | `public`, `private`, `following`; policy and version determine audience and concurrency. iOS supports edit but needs current policy confirmation. |
+
+On PATCH, omit unchanged fields; empty text clears nullable text; an empty tags
+array clears tags; null clears permit cost; boolean `false` and numeric zero
+are values, not omissions. Assessment writes must be omitted when unavailable.
+The four overlapping logistics values are synchronized by the server; do not
+send conflicting top-level and nested values. For legacy strings over the web
+limit, preserve the original unchanged value rather than truncating it.
+
+Contacts and assessments require server authorization. Assessment omission,
+null and an object represent different states; the `FEATURE_SITE_ASSESSMENT_READS`
+rollout remains a web/backend decision. Signed photo URLs expire; refresh through
+an authorized endpoint rather than constructing URLs.
+
+Sources: [web form](../../fotolokashen/src/components/locations/LocationFormFields.tsx),
+[additional fields](../../fotolokashen/src/components/locations/LocationAdditionalFields.tsx),
+[detail panel](../../fotolokashen/src/components/panels/LocationDetailPanel.tsx),
+and [API field contract](../../fotolokashen/docs/api/LOCATION_FORM_FIELDS.md).
+
+### Cache audit
+
+`CachedLocation` currently stores only a subset of location fields and
+`toLocation()` reconstructs a partial model. The checked-in `SyncService`
+downloads server locations into that cache; no production call site for
+`CachedLocation.toLocation()` was found in the repository. Do not treat cached
+omissions as cleared data or enable partial cached locations for editing without
+fresh authorization and a complete server read. A cache schema expansion needs
+separate privacy, migration and round-trip tests before adoption.
+
 ## Phase 1: Data contracts and tests
 
 Initial work adds canonical create coordinates, site-assessment availability
@@ -39,13 +101,23 @@ decoding and request fields for web metadata. Edit requests omit unchanged
 fields, can clear existing text and tags, and preserve legacy over-limit text
 when untouched. Metadata-only responses retain existing save fields. Focused
 contract, date and visibility tests passed on the iPhone 17e simulator.
+Visibility changes now check the server's policy and include the policy,
+save ID and version as preconditions. An unconfirmed change requires a fresh
+read and renewed selection, rather than automatically retrying. Link management
+blocks creation if the audience or availability is unconfirmed or an active
+link exists. A visibility save followed by an unconfirmed photo deletion
+reports partial success and requires a refresh.
 
-Remaining Phase 1 work includes the complete field/permission matrix, wiring
-the new fields into workflows, policy-aware visibility updates, auditing cached
-partial locations, and cross-platform integration tests. Do not treat model
-support as completed UI parity.
+The focused iOS contract, visibility and sharing test run passed 102 tests.
+SwiftLint reported no errors in the changed Swift files; warnings remain.
+Remaining Phase 1 work includes completing field and clearing coverage,
+end-to-end conflict and uncertain-response testing, and cross-platform
+integration. Visibility policy fencing also requires a backend that enforces
+the policy precondition; mixed-version deployments are unsafe. Safeguarding
+partial cached locations and wiring fields into workflows remain future work.
+Do not treat model support as completed UI parity.
 
-- [ ] Complete a field-by-field matrix against the current web forms and API,
+- [x] Complete a field-by-field matrix against the current web forms and API,
       including permissions, validation, create/edit/display and clear behavior.
 - [ ] Extend create/update request and location response models for all required
       web fields, without emitting assessment fields when unavailable.
@@ -89,6 +161,8 @@ cross-platform round trips are verified once UI and integration phases are ready
 - [ ] Match current web limits, secure upload and signed-image behavior.
 - [ ] Handle partial uploads, deletes and interrupted saves with explicit,
       actionable recovery; do not claim all changes succeeded.
+      The existing edit path without a visibility change still needs explicit
+      photo-deletion failure handling.
 
 **Exit:** Changes survive refresh on both platforms, including recovery paths.
 

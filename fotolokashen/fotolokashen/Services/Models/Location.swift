@@ -190,7 +190,7 @@ nonisolated struct Location: Codable, Identifiable {
     private let productionDateValue: LocationProductionDate
     var productionDate: Date? { productionDateValue.value }
     let createdAt: String
-    let photos: [LocationPhoto]?
+    var photos: [LocationPhoto]?
 
     // MARK: - Production Detail Fields
 
@@ -717,6 +717,7 @@ nonisolated struct UpdateLocationRequest: Codable {
     var visibility: LocationVisibility?
     var expectedVisibilityVersion: Int?
     var expectedUserSaveId: Int?
+    var expectedVisibilityPolicy: LocationVisibilityPolicy?
 
     var shouldClearProductionDate = false
     var shouldClearPermitCost = false
@@ -735,6 +736,7 @@ nonisolated struct UpdateLocationRequest: Codable {
         case name, notes, rating, type, productionDate, productionNotes, entryPoint, parking, access
         case indoorOutdoor, isPermanent, details, street, number, city, state, zipcode, tags
         case isFavorite, personalRating, color, visibility, expectedVisibilityVersion, expectedUserSaveId
+        case expectedVisibilityPolicy
         case operatingHours, contactPerson, contactPhone, permitRequired, permitCost, restrictions, siteAssessment
     }
 
@@ -779,6 +781,7 @@ nonisolated struct UpdateLocationRequest: Codable {
         try container.encodeIfPresent(visibility, forKey: .visibility)
         try container.encodeIfPresent(expectedVisibilityVersion, forKey: .expectedVisibilityVersion)
         try container.encodeIfPresent(expectedUserSaveId, forKey: .expectedUserSaveId)
+        try container.encodeIfPresent(expectedVisibilityPolicy, forKey: .expectedVisibilityPolicy)
     }
 }
 
@@ -825,6 +828,10 @@ extension UpdateLocationRequest {
         visibility = try container.decodeIfPresent(LocationVisibility.self, forKey: .visibility)
         expectedVisibilityVersion = try container.decodeIfPresent(Int.self, forKey: .expectedVisibilityVersion)
         expectedUserSaveId = try container.decodeIfPresent(Int.self, forKey: .expectedUserSaveId)
+        expectedVisibilityPolicy = try container.decodeIfPresent(
+            LocationVisibilityPolicy.self,
+            forKey: .expectedVisibilityPolicy
+        )
     }
 }
 

@@ -255,6 +255,7 @@ nonisolated final class LocationRequestEncodingTests: XCTestCase {
         let edit = EditLocationViewModel(location: location)
         XCTAssertNil(edit.makeUpdateRequest().expectedVisibilityVersion)
         XCTAssertNil(edit.makeUpdateRequest().expectedUserSaveId)
+        XCTAssertNil(edit.makeUpdateRequest().expectedVisibilityPolicy)
 
         edit.visibility = .private
         let payload = try encodedPayload(edit.makeUpdateRequest())
@@ -263,6 +264,37 @@ nonisolated final class LocationRequestEncodingTests: XCTestCase {
         XCTAssertEqual(payload["expectedVisibilityVersion"] as? Int, 7)
         XCTAssertEqual(payload["expectedUserSaveId"] as? Int, 201)
         XCTAssertEqual(payload["visibility"] as? String, "private")
+        XCTAssertNil(payload["expectedVisibilityPolicy"])
+    }
+
+    func testPolicyFenceEncodesAlongsideSaveIdentityAndVersion() throws {
+        for (policy, wireValue) in [
+            (LocationVisibilityPolicy.peopleIFollow, "people_i_follow"),
+            (.followers, "followers"),
+            (.approvedFollowers, "approved_followers")
+        ] {
+            var request = UpdateLocationRequest()
+            request.visibility = .following
+            request.expectedVisibilityVersion = 7
+            request.expectedUserSaveId = 201
+            request.expectedVisibilityPolicy = policy
+
+            let data = try JSONEncoder().encode(request)
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(Set(payload.keys), Set([
+                "visibility", "expectedVisibilityVersion", "expectedUserSaveId", "expectedVisibilityPolicy"
+            ]))
+            XCTAssertEqual(payload["visibility"] as? String, "following")
+            XCTAssertEqual(payload["expectedVisibilityVersion"] as? Int, 7)
+            XCTAssertEqual(payload["expectedUserSaveId"] as? Int, 201)
+            XCTAssertEqual(payload["expectedVisibilityPolicy"] as? String, wireValue)
+            XCTAssertEqual(try JSONDecoder().decode(UpdateLocationRequest.self, from: data).expectedVisibilityPolicy, policy)
+        }
+    }
+
+    func testUnknownPolicyFenceCannotDecodeAsAConfirmedPolicy() throws {
+        let data = Data(#"{"visibility":"following","expectedVisibilityVersion":7,"expectedUserSaveId":201,"expectedVisibilityPolicy":"future_policy"}"#.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(UpdateLocationRequest.self, from: data))
     }
 
     func testEveryOwnerResponsePreservesTheSaveVersionInsteadOfTheNestedLocationVersion() throws {
