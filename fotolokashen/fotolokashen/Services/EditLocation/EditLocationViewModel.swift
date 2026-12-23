@@ -70,7 +70,6 @@ final class EditLocationViewModel {
 
     var locationName: String = ""
     var locationType: String = "OTHER"
-    var notes: String = ""
     var details: String = ""   // Maps to Location.details (free-text from iOS Create form)
 
     // MARK: - Form State (Production Details)
@@ -90,11 +89,9 @@ final class EditLocationViewModel {
     // MARK: - Form State (UserSave fields)
 
     var isFavorite: Bool = false
-    var personalRating: Double = 0
     var color: String = ""
-    var caption: String = ""
     var tagsText: String = ""  // comma-separated
-    @ObservationIgnored private var visibilityWasEdited = false
+    private var visibilityWasEdited = false
     @ObservationIgnored private var storedVisibility: LocationVisibility?
     var visibility: LocationVisibility? {
         get {
@@ -122,9 +119,14 @@ final class EditLocationViewModel {
     private(set) var isSaving: Bool = false
     /// A returned update did not confirm the requested audience.
     private(set) var visibilityNeedsConfirmation = false
-    /// The visibility PATCH was confirmed, but photo deletion or refresh was not.
+    /// A multi-step save did not complete, but some changes may have committed.
     private(set) var savePartiallyCompleted = false
-    /// Confirmed PATCH metadata for the partial callback, never pre-delete photos.
+    enum PartialSaveStatus: Equatable {
+        case patchConfirmed
+        case patchUnconfirmed
+    }
+    private(set) var partialSaveStatus: PartialSaveStatus?
+    /// Best available metadata for the partial callback, never pre-delete photos.
     private(set) var pendingConfirmedPartialLocation: Location?
     /// A visibility save can no longer be retried from this stale editor.
     private(set) var requiresFreshVisibilitySelection = false
@@ -138,12 +140,28 @@ final class EditLocationViewModel {
     @ObservationIgnored private var editGeneration: UInt64 = 0
     @ObservationIgnored private let saveOperations: SaveOperations
 
-    // MARK: - Field Limits (mirror server)
+    // MARK: - Field Limits (mirror Web/API validation)
 
     static let nameLimit = 50
     static let textLimit200 = 200
     static let textLimit500 = 500
     static let textLimit2000 = 2000
+    // API metadata fields not currently editable in this form:
+    static let operatingHoursLimit = textLimit500
+    static let restrictionsLimit = textLimit2000
+    static let contactPersonLimit = 100
+    static let contactPhoneLimit = 50
+    static let tagCountLimit = 20
+    static let tagLengthLimit = 25
+
+    enum LimitedTextField: CaseIterable {
+        case name
+        case productionNotes
+        case entryPoint
+        case parking
+        case access
+        case details
+    }
 
     // MARK: - Init
 
@@ -162,11 +180,185 @@ final class EditLocationViewModel {
             .filter { !$0.isEmpty }
     }
 
-    var canEdit: Bool {
-        !isSaving && !hasCompletedSave && !requiresFreshVisibilitySelection && activeSaveID == nil
+    private var originalTags: [String] { location.tags ?? [] }
+
+    /// Also recognizes semantically equivalent comma/space formatting, while
+    /// retaining the exact original payload for untouched legacy tag values.
+    private var tagsAreUnchanged: Bool {
+        tagsText == originalTags.joined(separator: ", ") || parsedTags == originalTags
     }
 
-    var canSave: Bool { canEdit && !locationName.isEmpty }
+    var canEdit: Bool {
+        !isSaving && !hasCompletedSave && !savePartiallyCompleted
+            && !requiresFreshVisibilitySelection && activeSaveID == nil
+    }
+
+    var hasChanges: Bool {
+        let originalDay = location.productionDate.map(ProductionDate.canonical)
+        let selectedDay = hasProductionDate ? ProductionDate.canonical(productionDate) : nil
+        return locationName != location.name
+            || locationType != (location.type ?? "OTHER")
+            || selectedDay != originalDay
+            || productionNotes != (location.productionNotes ?? "")
+            || entryPoint != (location.entryPoint ?? "")
+            || parking != (location.parking ?? "")
+            || access != (location.access ?? "")
+            || indoorOutdoor != (location.indoorOutdoor ?? "")
+            || isPermanent != (location.isPermanent ?? false)
+            || details != (location.details ?? "")
+            || !tagsAreUnchanged
+            || isFavorite != (location.isFavorite ?? false)
+            || color != (location.color ?? "")
+            || visibilityWasEdited
+            || !photosToDelete.isEmpty
+    }
+
+    var canSave: Bool {
+        guard canEdit, !locationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        guard hasChanges else { return false }
+        guard LimitedTextField.allCases.allSatisfy({ validationMessage(for: $0) == nil }) else { return false }
+        let tags = parsedTags
+        guard !tagsAreUnchanged else { return true }
+        return tags.count <= Self.tagCountLimit
+            && Set(tags.map { $0.lowercased() }).count == tags.count
+            && tags.allSatisfy { tag in
+                tag.utf16.count <= Self.tagLengthLimit
+                    && tag.allSatisfy { $0.isLetter || $0.isNumber || $0.isWhitespace || $0 == "-" }
+            }
+    }
+
+    /// A changed value must meet the API limit; an untouched legacy value is
+    /// allowed through unchanged so unrelated edits do not destroy old data.
+    func validationMessage(for field: LimitedTextField) -> String? {
+        let value = textValue(for: field)
+        if field == .name && value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Location name is required."
+        }
+        let original = originalValue(for: field)
+        let limit = limit(for: field)
+        guard value != (original ?? ""), value.utf16.count > limit else { return nil }
+        let label = label(for: field)
+        let overBy = value.utf16.count - limit
+        let unit = overBy == 1 ? "character" : "characters"
+        return "\(label) is \(overBy) \(unit) over the \(limit)-character limit. Shorten it before saving."
+    }
+
+    func characterCountText(for field: LimitedTextField) -> String {
+        "\(textValue(for: field).utf16.count) of \(limit(for: field)) characters"
+    }
+
+    func accessibilityHint(for field: LimitedTextField) -> String {
+        let feedback = fieldFeedbackText(for: field)
+        if let message = validationMessage(for: field) {
+            return message
+        }
+        if textValue(for: field).utf16.count > limit(for: field) {
+            return "\(feedback) Shorten it to \(limit(for: field)) characters or fewer to change it."
+        }
+        return "\(feedback). Maximum \(limit(for: field)) characters."
+    }
+
+    func fieldFeedbackText(for field: LimitedTextField) -> String {
+        if let message = validationMessage(for: field) { return message }
+        let value = textValue(for: field)
+        let limit = limit(for: field)
+        if value.utf16.count > limit {
+            return "Existing \(label(for: field).lowercased()) has \(value.utf16.count) characters, over the \(limit)-character limit, and will be preserved while unchanged."
+        }
+        return characterCountText(for: field)
+    }
+
+    var tagValidationMessage: String? {
+        let tags = parsedTags
+        guard !tagsAreUnchanged else { return nil }
+        if tags.count > Self.tagCountLimit {
+            let extraCount = tags.count - Self.tagCountLimit
+            let unit = extraCount == 1 ? "tag" : "tags"
+            return "Tags contain \(tags.count) items; the limit is \(Self.tagCountLimit). Remove \(extraCount) \(unit) before saving."
+        }
+        if let tag = tags.first(where: { $0.utf16.count > Self.tagLengthLimit }) {
+            return "“\(tag)” is \(tag.utf16.count) characters long. Each tag must be \(Self.tagLengthLimit) characters or fewer."
+        }
+        if Set(tags.map { $0.lowercased() }).count != tags.count {
+            return "Tags must be unique, ignoring capitalization."
+        }
+        if tags.contains(where: { !$0.allSatisfy { $0.isLetter || $0.isNumber || $0.isWhitespace || $0 == "-" } }) {
+            return "Tags may contain letters, numbers, spaces, and hyphens only."
+        }
+        return nil
+    }
+
+    var tagFeedbackText: String {
+        let tags = tagsAreUnchanged ? originalTags : parsedTags
+        let isUnchanged = tagsAreUnchanged
+        let hasDuplicateTags = Set(tags.map { $0.lowercased() }).count != tags.count
+        let hasInvalidCharacters = tags.contains {
+            !$0.allSatisfy { $0.isLetter || $0.isNumber || $0.isWhitespace || $0 == "-" }
+        }
+        let hasLegacyViolation = tags.count > Self.tagCountLimit
+            || tags.contains(where: { $0.utf16.count > Self.tagLengthLimit })
+            || hasDuplicateTags || hasInvalidCharacters
+        if isUnchanged && hasLegacyViolation {
+            return "Existing tags exceed the current limits and will be preserved while unchanged. Edited tags must be within the limits below."
+        }
+        return tagValidationMessage
+            ?? "\(parsedTags.count) of \(Self.tagCountLimit) tags. Each tag can contain up to \(Self.tagLengthLimit) characters."
+    }
+
+    var tagAccessibilityHint: String {
+        let displayTags = tagsAreUnchanged ? originalTags : parsedTags
+        let status = "\(displayTags.count) of \(Self.tagCountLimit) tags. Each tag can contain up to \(Self.tagLengthLimit) characters."
+        if let tagValidationMessage {
+            return "\(status) \(tagValidationMessage)"
+        }
+        if tagFeedbackText.hasPrefix("Existing tags") {
+            return "\(status) \(tagFeedbackText)"
+        }
+        return status
+    }
+
+    private func textValue(for field: LimitedTextField) -> String {
+        switch field {
+        case .name: locationName
+        case .productionNotes: productionNotes
+        case .entryPoint: entryPoint
+        case .parking: parking
+        case .access: access
+        case .details: details
+        }
+    }
+
+    private func originalValue(for field: LimitedTextField) -> String? {
+        switch field {
+        case .name: location.name
+        case .productionNotes: location.productionNotes
+        case .entryPoint: location.entryPoint
+        case .parking: location.parking
+        case .access: location.access
+        case .details: location.details
+        }
+    }
+
+    private func limit(for field: LimitedTextField) -> Int {
+        switch field {
+        case .name: Self.nameLimit
+        case .productionNotes, .details: Self.textLimit2000
+        case .entryPoint, .parking, .access: Self.textLimit200
+        }
+    }
+
+    private func label(for field: LimitedTextField) -> String {
+        switch field {
+        case .name: "Location name"
+        case .productionNotes: "Production notes"
+        case .entryPoint: "Entry point"
+        case .parking: "Parking"
+        case .access: "Access"
+        case .details: "Details"
+        }
+    }
 
     /// Ignore stale control callbacks once a save locks the form.
     func editableBinding<Value>(_ binding: Binding<Value>) -> Binding<Value> {
@@ -187,7 +379,6 @@ final class EditLocationViewModel {
     private func populateForm() {
         locationName = location.name
         locationType = location.type ?? "OTHER"
-        notes = location.notes ?? ""
         details = location.details ?? ""   // Populate from the `details` field (iOS Create form)
         productionNotes = location.productionNotes ?? ""
         entryPoint = location.entryPoint ?? ""
@@ -196,9 +387,7 @@ final class EditLocationViewModel {
         indoorOutdoor = location.indoorOutdoor ?? ""
         isPermanent = location.isPermanent ?? false
         isFavorite = location.isFavorite ?? false
-        personalRating = location.personalRating ?? 0
         color = location.color ?? ""
-        caption = location.caption ?? ""
         tagsText = (location.tags ?? []).joined(separator: ", ")
         visibility = location.confirmedVisibility
         visibilityWasEdited = false
@@ -250,60 +439,6 @@ final class EditLocationViewModel {
         photosToDelete.removeAll()
     }
 
-    // MARK: - Field Trimming Helpers
-
-    /// Apply the per-field character limits — call from `.onChange` modifiers in the view.
-    func enforceLimits() {
-        guard canEdit else { return }
-        applyLimits()
-    }
-
-    private func applyLimits() {
-        if locationName.count > Self.nameLimit { locationName = String(locationName.prefix(Self.nameLimit)) }
-        if details != (location.details ?? "") && details.count > Self.textLimit2000 { details = String(details.prefix(Self.textLimit2000)) }
-        if productionNotes != (location.productionNotes ?? "") && productionNotes.count > Self.textLimit2000 { productionNotes = String(productionNotes.prefix(Self.textLimit2000)) }
-        if entryPoint != (location.entryPoint ?? "") && entryPoint.count > Self.textLimit200 { entryPoint = String(entryPoint.prefix(Self.textLimit200)) }
-        if parking != (location.parking ?? "") && parking.count > Self.textLimit200 { parking = String(parking.prefix(Self.textLimit200)) }
-        if access != (location.access ?? "") && access.count > Self.textLimit200 { access = String(access.prefix(Self.textLimit200)) }
-        if notes != (location.notes ?? "") && notes.count > Self.textLimit500 { notes = String(notes.prefix(Self.textLimit500)) }
-        if caption != (location.caption ?? "") && caption.count > Self.textLimit200 { caption = String(caption.prefix(Self.textLimit200)) }
-    }
-
-    /// Build a PATCH body without changing an untouched visibility or production day.
-    func makeUpdateRequest() -> UpdateLocationRequest {
-        let originalDay = location.productionDate.map(ProductionDate.canonical)
-        let selectedDay = hasProductionDate ? ProductionDate.canonical(productionDate) : nil
-        func changedText(_ value: String, from original: String?) -> String? {
-            value == (original ?? "") ? nil : value
-        }
-
-        var request = UpdateLocationRequest(
-            name: locationName == location.name ? nil : locationName,
-            notes: changedText(notes, from: location.notes),
-            type: locationType == (location.type ?? "OTHER") ? nil : locationType,
-            productionDate: selectedDay != originalDay ? selectedDay : nil,
-            productionNotes: changedText(productionNotes, from: location.productionNotes),
-            entryPoint: changedText(entryPoint, from: location.entryPoint),
-            parking: changedText(parking, from: location.parking),
-            access: changedText(access, from: location.access),
-            indoorOutdoor: changedText(indoorOutdoor, from: location.indoorOutdoor),
-            isPermanent: isPermanent == (location.isPermanent ?? false) ? nil : isPermanent,
-            details: changedText(details, from: location.details),
-            tags: parsedTags == (location.tags ?? []) ? nil : parsedTags,
-            isFavorite: isFavorite == (location.isFavorite ?? false) ? nil : isFavorite,
-            personalRating: personalRating == (location.personalRating ?? 0) ? nil : personalRating,
-            color: changedText(color, from: location.color),
-            visibility: visibilityWasEdited && visibility?.isConfirmed == true ? visibility : nil,
-            expectedVisibilityVersion: visibilityWasEdited ? location.visibilityVersion : nil,
-            expectedUserSaveId: visibilityWasEdited ? location.userSaveId : nil,
-            expectedVisibilityPolicy: visibilityWasEdited ? visibilityPolicy : nil
-        )
-        if originalDay != nil && selectedDay == nil {
-            request.clearProductionDate()
-        }
-        return request
-    }
-
     // MARK: - Save
 
     /// An explicit audience is confirmed only by the returned server value.
@@ -333,8 +468,6 @@ final class EditLocationViewModel {
         isSaving = true
         errorMessage = nil
         visibilityNeedsConfirmation = false
-        // Normalize under the lock before capturing the single-use snapshot.
-        applyLimits()
         return PreparedSave(request: makeUpdateRequest(), photoIDs: photosToDelete, id: id)
     }
 
@@ -386,6 +519,7 @@ final class EditLocationViewModel {
                         break
                     }
                 }
+
                 // A failed delete may still have committed; refresh in both cases.
                 guard let refreshed = await saveOperations.refresh(updated),
                       Self.confirmsPhotoRefresh(refreshed, after: updated) else {
@@ -405,31 +539,61 @@ final class EditLocationViewModel {
         }
 
         // Preserve the established ordering for edits that do not change visibility.
-        await deleteMarkedPhotos(prepared.photoIDs)
+        let deletionComplete = await deleteMarkedPhotos(prepared.photoIDs)
         guard let updated = await saveOperations.update(location, prepared.request) else {
             errorMessage = saveOperations.updateError()
+            if !prepared.photoIDs.isEmpty {
+                recordUnconfirmedPartialSave()
+            }
             return nil
         }
         hasCompletedSave = true
-        return updated
+        guard !prepared.photoIDs.isEmpty else { return updated }
+        guard let refreshed = await saveOperations.refresh(updated),
+              Self.confirmsPhotoRefresh(refreshed, after: updated) else {
+            recordPartialSave(confirmed: updated)
+            return nil
+        }
+        if refreshed.photos == nil
+            || refreshed.photos?.contains(where: { prepared.photoIDs.contains($0.id) }) == true {
+            recordPartialSave(confirmed: updated)
+        }
+        if !deletionComplete {
+            #if DEBUG
+            dlog("EditLocationViewModel", "Photo deletion failed; refreshed state checked")
+            #endif
+        }
+        var confirmed = updated
+        confirmed.photos = refreshed.photos
+        return confirmed
     }
 
     private func recordPartialSave(confirmed updated: Location) {
         var metadata = updated
         metadata.photos = nil
         pendingConfirmedPartialLocation = metadata
+        partialSaveStatus = .patchConfirmed
         savePartiallyCompleted = true
     }
 
-    private func deleteMarkedPhotos(_ photoIDs: [Int]) async {
+    private func recordUnconfirmedPartialSave() {
+        pendingConfirmedPartialLocation = nil
+        partialSaveStatus = .patchUnconfirmed
+        savePartiallyCompleted = true
+    }
+
+    private func deleteMarkedPhotos(_ photoIDs: [Int]) async -> Bool {
+        var allSucceeded = true
         for photoID in photoIDs {
             let success = await saveOperations.deletePhoto(photoID, location)
             if !success {
+                allSucceeded = false
                 #if DEBUG
                 dlog("EditLocationViewModel", "Failed to delete photo")
                 #endif
             }
         }
+        return allSucceeded
     }
 
     /// End this save's lock; bindings captured before or during it stay stale.
@@ -439,5 +603,73 @@ final class EditLocationViewModel {
         activeSaveID = nil
         saveExecutionStarted = false
         isSaving = false
+    }
+}
+
+extension EditLocationViewModel {
+    /// Build a PATCH body without changing an untouched visibility or production day.
+    func makeUpdateRequest() -> UpdateLocationRequest {
+        let originalDay = location.productionDate.map(ProductionDate.canonical)
+        let selectedDay = hasProductionDate ? ProductionDate.canonical(productionDate) : nil
+        func changedText(_ value: String, from original: String?) -> String? {
+            value == (original ?? "") ? nil : value
+        }
+
+        var request = UpdateLocationRequest(
+            name: locationName == location.name ? nil : locationName,
+            type: locationType == (location.type ?? "OTHER") ? nil : locationType,
+            productionDate: selectedDay != originalDay ? selectedDay : nil,
+            isPermanent: isPermanent == (location.isPermanent ?? false) ? nil : isPermanent,
+            tags: tagsAreUnchanged ? nil : parsedTags,
+            isFavorite: isFavorite == (location.isFavorite ?? false) ? nil : isFavorite,
+            color: changedText(color, from: location.color),
+            visibility: visibilityWasEdited && visibility?.isConfirmed == true ? visibility : nil,
+            expectedVisibilityVersion: visibilityWasEdited ? location.visibilityVersion : nil,
+            expectedUserSaveId: visibilityWasEdited ? location.userSaveId : nil,
+            expectedVisibilityPolicy: visibilityWasEdited ? visibilityPolicy : nil
+        )
+        Self.applyNullableText(
+            productionNotes, original: location.productionNotes, field: .productionNotes,
+            keyPath: \.productionNotes, to: &request
+        )
+        Self.applyNullableText(
+            entryPoint, original: location.entryPoint, field: .entryPoint,
+            keyPath: \.entryPoint, to: &request
+        )
+        Self.applyNullableText(
+            parking, original: location.parking, field: .parking,
+            keyPath: \.parking, to: &request
+        )
+        Self.applyNullableText(
+            access, original: location.access, field: .access,
+            keyPath: \.access, to: &request
+        )
+        Self.applyNullableText(
+            details, original: location.details, field: .details,
+            keyPath: \.details, to: &request
+        )
+        Self.applyNullableText(
+            indoorOutdoor, original: location.indoorOutdoor, field: .indoorOutdoor,
+            keyPath: \.indoorOutdoor, to: &request
+        )
+        if originalDay != nil && selectedDay == nil {
+            request.clearProductionDate()
+        }
+        return request
+    }
+
+    private static func applyNullableText(
+        _ value: String,
+        original: String?,
+        field: UpdateLocationRequest.NullableField,
+        keyPath: WritableKeyPath<UpdateLocationRequest, String?>,
+        to request: inout UpdateLocationRequest
+    ) {
+        guard value != (original ?? "") else { return }
+        if value.isEmpty {
+            if original != nil { request.clear(field) }
+        } else {
+            request[keyPath: keyPath] = value
+        }
     }
 }
