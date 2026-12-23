@@ -9,12 +9,70 @@ nonisolated final class LocationRequestEncodingTests: XCTestCase {
         XCTAssertTrue(payload.isEmpty)
     }
 
+    func testNullableFieldsRoundTripNullAndAssignmentsReplaceClear() throws {
+        let fields = [
+            "rating", "productionNotes", "entryPoint", "parking", "access", "indoorOutdoor",
+            "details", "operatingHours", "contactPerson", "contactPhone", "restrictions", "tags"
+        ]
+        let nulls = Dictionary(uniqueKeysWithValues: fields.map { ($0, NSNull()) })
+        let data = try JSONSerialization.data(withJSONObject: nulls)
+        var request = try JSONDecoder().decode(UpdateLocationRequest.self, from: data)
+        let payload = try encodedPayload(request)
+        for field in fields {
+            XCTAssertTrue(payload[field] is NSNull, field)
+        }
+        let explicit: [UpdateLocationRequest.NullableField] = [
+            .rating, .productionNotes, .entryPoint, .parking, .access, .indoorOutdoor,
+            .details, .operatingHours, .contactPerson, .contactPhone, .restrictions, .tags
+        ]
+        var clears = UpdateLocationRequest()
+        for field in explicit { clears.clear(field) }
+        let explicitPayload = try encodedPayload(clears)
+        for field in fields { XCTAssertTrue(explicitPayload[field] is NSNull, field) }
+        request.rating = 0
+        request.productionNotes = ""
+        request.tags = []
+        request.isPermanent = false
+        let assigned = try encodedPayload(request)
+        XCTAssertEqual(assigned["rating"] as? Double, 0)
+        XCTAssertEqual(assigned["productionNotes"] as? String, "")
+        XCTAssertEqual(assigned["tags"] as? [String], [])
+        XCTAssertEqual(assigned["isPermanent"] as? Bool, false)
+        request.clear(.rating)
+        request.clear(.productionNotes)
+        request.clear(.tags)
+        let cleared = try encodedPayload(request)
+        XCTAssertTrue(cleared["rating"] is NSNull)
+        XCTAssertTrue(cleared["productionNotes"] is NSNull)
+        XCTAssertTrue(cleared["tags"] is NSNull)
+        let reassigned = try JSONDecoder().decode(UpdateLocationRequest.self, from: JSONEncoder().encode(request))
+        XCTAssertTrue(try encodedPayload(reassigned)["tags"] is NSNull)
+    }
+
+    func testNullableFieldsRoundTripEmptyValuesAndOmission() throws {
+        let json = #"{"rating":0,"productionNotes":"","entryPoint":"","parking":"","access":"","indoorOutdoor":"","details":"","operatingHours":"","contactPerson":"","contactPhone":"","restrictions":"","tags":[],"permitRequired":false}"#
+        let request = try JSONDecoder().decode(UpdateLocationRequest.self, from: Data(json.utf8))
+        let payload = try encodedPayload(request)
+        XCTAssertEqual(payload["rating"] as? Double, 0)
+        for field in ["productionNotes", "entryPoint", "parking", "access", "indoorOutdoor",
+                      "details", "operatingHours", "contactPerson", "contactPhone", "restrictions"] {
+            XCTAssertEqual(payload[field] as? String, "", field)
+        }
+        XCTAssertEqual(payload["tags"] as? [String], [])
+        XCTAssertEqual(payload["permitRequired"] as? Bool, false)
+        XCTAssertNil(payload["productionDate"])
+        XCTAssertNil(payload["permitCost"])
+        let empty = try JSONDecoder().decode(UpdateLocationRequest.self, from: Data("{}".utf8))
+        XCTAssertTrue(try encodedPayload(empty).isEmpty)
+    }
+
     func testUpdateRequestEncodesProvidedValuesAndOmitsUnsetFields() throws {
         var request = UpdateLocationRequest()
         request.name = "Test location"
         request.isFavorite = false
         request.tags = ["test"]
         request.productionDate = "2026-04-15"
+        request.siteAssessment = nil
 
         let payload = try encodedPayload(request)
 
@@ -27,10 +85,15 @@ nonisolated final class LocationRequestEncodingTests: XCTestCase {
         XCTAssertNil(payload["visibility"])
     }
 
+    func testTopLevelNullSiteAssessmentIsRejectedInUpdate() {
+        let json = #"{"siteAssessment":null}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(UpdateLocationRequest.self, from: Data(json.utf8)))
+    }
+
     func testCreateRequestUsesCanonicalCoordinatesAndIncludesWebFields() throws {
         var request = CreateLocationRequest(
             placeId: "place-1", name: "Spot", address: "Street", latitude: 1, longitude: 2,
-            type: "BROLL", notes: nil, rating: nil, productionDate: "2026-12-23",
+            type: "BROLL", notes: "Create-only note", rating: nil, productionDate: "2026-12-23",
             details: nil, street: nil, city: nil, state: nil, zipcode: nil
         )
         request.productionNotes = "Notes"
@@ -46,6 +109,7 @@ nonisolated final class LocationRequestEncodingTests: XCTestCase {
         XCTAssertEqual(payload["lng"] as? Double, 2)
         XCTAssertNil(payload["latitude"])
         XCTAssertNil(payload["longitude"])
+        XCTAssertEqual(payload["notes"] as? String, "Create-only note")
         XCTAssertEqual(payload["productionNotes"] as? String, "Notes")
         XCTAssertEqual(payload["contactPhone"] as? String, "01234")
         XCTAssertEqual(payload["permitRequired"] as? Bool, false)
@@ -77,11 +141,50 @@ nonisolated final class LocationRequestEncodingTests: XCTestCase {
         XCTAssertEqual(try encodedPayload(request)["permitCost"] as? Double, 0)
     }
 
+    func testNestedAssessmentExplicitClearsAndRoundTrips() throws {
+        let fields: [(String, WritableKeyPath<SiteAssessment, String?>, (inout SiteAssessment) -> Void)] = [
+            ("lighting", \.lighting, { $0.clearLighting() }),
+            ("power", \.power, { $0.clearPower() }),
+            ("facilities", \.facilities, { $0.clearFacilities() }),
+            ("camera", \.camera, { $0.clearCamera() }),
+            ("lodging", \.lodging, { $0.clearLodging() }),
+            ("parking", \.parking, { $0.clearParking() }),
+            ("access", \.access, { $0.clearAccess() }),
+            ("entryPoint", \.entryPoint, { $0.clearEntryPoint() }),
+            ("operatingHours", \.operatingHours, { $0.clearOperatingHours() })
+        ]
+        for (name, keyPath, clear) in fields {
+            var assessment = SiteAssessment()
+            assessment[keyPath: keyPath] = "Existing"
+            clear(&assessment)
+            XCTAssertNotEqual(assessment, SiteAssessment(), name)
+            var request = UpdateLocationRequest()
+            request.siteAssessment = assessment
+            let payload = try XCTUnwrap(try encodedPayload(request)["siteAssessment"] as? [String: Any])
+            XCTAssertEqual(Set(payload.keys), [name])
+            XCTAssertTrue(payload[name] is NSNull, name)
+
+            var decoded = try JSONDecoder().decode(UpdateLocationRequest.self, from: JSONEncoder().encode(request))
+            XCTAssertEqual(decoded.siteAssessment, assessment, name)
+            let roundTrip = try XCTUnwrap(try encodedPayload(decoded)["siteAssessment"] as? [String: Any])
+            XCTAssertTrue(roundTrip[name] is NSNull, name)
+            XCTAssertEqual(Set(roundTrip.keys), [name])
+
+            decoded.siteAssessment?[keyPath: keyPath] = ""
+            let reassigned = try XCTUnwrap(try encodedPayload(decoded)["siteAssessment"] as? [String: Any])
+            XCTAssertEqual(reassigned[name] as? String, "", name)
+            decoded.siteAssessment?[keyPath: keyPath] = nil
+            XCTAssertTrue(try XCTUnwrap(try encodedPayload(decoded)["siteAssessment"] as? [String: Any]).isEmpty)
+        }
+    }
+
     func testAssessmentAvailabilityDistinguishesOmittedNullAndObject() throws {
+        var assessment = SiteAssessment(lighting: "Morning")
+        assessment.clearPower()
         let cases: [(String, SiteAssessmentAvailability)] = [
             ("", .unavailable),
             (#","siteAssessment":null"#, .empty),
-            (#","siteAssessment":{"lighting":"Morning","power":null}"#, .available(SiteAssessment(lighting: "Morning")))
+            (#","siteAssessment":{"lighting":"Morning","power":null}"#, .available(assessment))
         ]
         for (field, expected) in cases {
             let json = #"{"id":1,"name":"Spot","lat":1,"lng":2,"createdAt":"2026-01-01T00:00:00Z"\#(field)}"#
@@ -92,7 +195,10 @@ nonisolated final class LocationRequestEncodingTests: XCTestCase {
             switch expected {
             case .unavailable: XCTAssertNil(payload["siteAssessment"])
             case .empty: XCTAssertTrue(payload["siteAssessment"] is NSNull)
-            case .available: XCTAssertEqual((payload["siteAssessment"] as? [String: Any])?["lighting"] as? String, "Morning")
+            case .available:
+                let nested = try XCTUnwrap(payload["siteAssessment"] as? [String: Any])
+                XCTAssertEqual(nested["lighting"] as? String, "Morning")
+                XCTAssertTrue(nested["power"] is NSNull)
             }
         }
     }
@@ -116,43 +222,82 @@ nonisolated final class LocationRequestEncodingTests: XCTestCase {
     func testEditOmitsUnchangedFieldsAndExplicitlyClearsExistingFields() throws {
         let json = """
         {"id":1,"name":"Spot","lat":1,"lng":2,"createdAt":"2026-01-01T00:00:00Z",
-         "productionNotes":"Existing","parking":"Street","details":"Details",
+         "notes":"Retired legacy value","productionNotes":"Existing","parking":"Street",
+         "details":"Details","indoorOutdoor":"OUTDOOR",
          "tags":["first"],"isFavorite":true}
         """
         let location = try JSONDecoder().decode(Location.self, from: Data(json.utf8))
         let edit = EditLocationViewModel(location: location)
-        XCTAssertTrue(try encodedPayload(edit.makeUpdateRequest()).isEmpty)
+        let unchangedPayload = try encodedPayload(edit.makeUpdateRequest())
+        XCTAssertTrue(unchangedPayload.isEmpty)
+        XCTAssertNil(unchangedPayload["notes"])
 
         edit.productionNotes = ""
         edit.parking = ""
         edit.details = ""
+        edit.indoorOutdoor = ""
         edit.tagsText = ""
         edit.isFavorite = false
         let payload = try encodedPayload(edit.makeUpdateRequest())
-        XCTAssertEqual(payload["productionNotes"] as? String, "")
-        XCTAssertEqual(payload["parking"] as? String, "")
-        XCTAssertEqual(payload["details"] as? String, "")
+        XCTAssertTrue(payload["productionNotes"] is NSNull)
+        XCTAssertTrue(payload["parking"] is NSNull)
+        XCTAssertTrue(payload["details"] is NSNull)
+        XCTAssertTrue(payload["indoorOutdoor"] is NSNull)
         XCTAssertEqual(payload["tags"] as? [String], [])
         XCTAssertEqual(payload["isFavorite"] as? Bool, false)
+        XCTAssertNil(payload["notes"])
         XCTAssertNil(payload["isPermanent"])
+    }
+
+    @MainActor
+    func testEmptyNullableTextIsOmittedWhenOriginalValueWasNilAndNonemptyIsSent() throws {
+        let location = Location(
+            id: 1, name: "Spot", address: "Street", latitude: 1, longitude: 2,
+            type: "BROLL", createdAt: "2026-01-01T00:00:00Z", photosCount: nil,
+            thumbnailUrl: nil
+        )
+        let edit = EditLocationViewModel(location: location)
+        edit.productionNotes = ""
+        edit.entryPoint = ""
+        edit.parking = ""
+        edit.access = ""
+        edit.details = ""
+        XCTAssertTrue(try encodedPayload(edit.makeUpdateRequest()).isEmpty)
+
+        edit.productionNotes = "New notes"
+        edit.entryPoint = "Side gate"
+        edit.parking = "Street"
+        edit.access = "Open"
+        edit.details = "Quiet location"
+        let payload = try encodedPayload(edit.makeUpdateRequest())
+        XCTAssertEqual(payload["productionNotes"] as? String, "New notes")
+        XCTAssertEqual(payload["entryPoint"] as? String, "Side gate")
+        XCTAssertEqual(payload["parking"] as? String, "Street")
+        XCTAssertEqual(payload["access"] as? String, "Open")
+        XCTAssertEqual(payload["details"] as? String, "Quiet location")
     }
 
     @MainActor
     func testSaveDoesNotTruncateUnchangedLegacyValues() throws {
         let longParking = String(repeating: "p", count: 250)
-        let longNotes = String(repeating: "n", count: 1000)
+        let longNotes = String(repeating: "n", count: 2001)
         let location = Location(
             id: 1, name: "Spot", address: "Street", latitude: 1, longitude: 2,
             type: "BROLL", createdAt: "2026-01-01T00:00:00Z", photosCount: nil,
-            thumbnailUrl: nil, productionNotes: longNotes, parking: longParking
+            thumbnailUrl: nil, productionNotes: longNotes, entryPoint: longParking,
+            parking: longParking, access: longParking
         )
         let edit = EditLocationViewModel(location: location)
         edit.locationName = "Changed"
         let prepared = try XCTUnwrap(edit.beginSave())
         XCTAssertEqual(edit.parking, longParking)
         XCTAssertEqual(edit.productionNotes, longNotes)
+        XCTAssertEqual(edit.entryPoint, longParking)
+        XCTAssertEqual(edit.access, longParking)
         XCTAssertNil(prepared.request.parking)
         XCTAssertNil(prepared.request.productionNotes)
+        XCTAssertNil(prepared.request.entryPoint)
+        XCTAssertNil(prepared.request.access)
     }
 
     @MainActor

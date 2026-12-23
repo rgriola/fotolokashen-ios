@@ -37,6 +37,22 @@ struct EditLocationView: View {
 
     private var location: Location { viewModel.location }
 
+    private var partialSaveAlertTitle: String {
+        switch viewModel.partialSaveStatus {
+        case .patchConfirmed: "Partially Saved"
+        case .patchUnconfirmed, nil: "Save Status Uncertain"
+        }
+    }
+
+    private var partialSaveAlertMessage: String {
+        switch viewModel.partialSaveStatus {
+        case .patchConfirmed:
+            "Location changes were saved, but photo deletion or the current photo state could not be fully confirmed. Do not retry this draft. Close the editor, refresh the location, and check its photos before making further changes."
+        case .patchUnconfirmed, nil:
+            "The location update could not be confirmed after photo deletion was attempted. Do not retry this draft. Close the editor, refresh the location, and check its changes and photos before making further changes."
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -46,7 +62,6 @@ struct EditLocationView: View {
                 productionDetailsSection
                 notesSection
                 tagsSection
-                ratingSection
                 photosSection
                 locationInfoSection
             }
@@ -82,7 +97,8 @@ struct EditLocationView: View {
                             Task {
                                 let updated = await viewModel.saveChanges(preparedSave)
                                 if viewModel.savePartiallyCompleted {
-                                    if let confirmed = viewModel.pendingConfirmedPartialLocation {
+                                    if viewModel.partialSaveStatus == .patchConfirmed,
+                                       let confirmed = viewModel.pendingConfirmedPartialLocation {
                                         onSavePartiallyCompleted?(confirmed)
                                     }
                                     showingPartialSave = true
@@ -113,10 +129,10 @@ struct EditLocationView: View {
             } message: {
                 Text("Location updated successfully!")
             }
-            .alert("Partially Saved", isPresented: $showingPartialSave) {
+            .alert(partialSaveAlertTitle, isPresented: $showingPartialSave) {
                 Button("Close Editor") { dismiss() }
             } message: {
-                Text("Visibility and metadata were saved, but photo deletion or the current photo state could not be fully confirmed. Do not retry this draft. Close the editor, refresh the location, and check its photos before making further changes.")
+                Text(partialSaveAlertMessage)
             }
             .alert("Visibility Not Confirmed", isPresented: $showingVisibilityNotConfirmed) {
                 Button("Close Editor", role: .cancel) { dismiss() }
@@ -171,11 +187,6 @@ struct EditLocationView: View {
         }
     }
 
-    private func enforceLimitsIfEditable() {
-        guard viewModel.canEdit else { return }
-        viewModel.enforceLimits()
-    }
-
     // MARK: - Sections
 
     private var basicInfoSection: some View {
@@ -183,7 +194,9 @@ struct EditLocationView: View {
             TextField("Location Name", text: viewModel.editableBinding($viewModel.locationName))
                 .textInputAutocapitalization(.words)
                 .fontWeight(.bold)
-                .onChange(of: viewModel.locationName) { _, _ in enforceLimitsIfEditable() }
+                .accessibilityLabel("Location name")
+                .accessibilityHint(viewModel.accessibilityHint(for: .name))
+            fieldLimitFeedback(.name)
 
             Picker("Type", selection: viewModel.editableBinding($viewModel.locationType)) {
                 ForEach(LocationTypeColors.standardTypes, id: \.self) { type in
@@ -285,16 +298,24 @@ struct EditLocationView: View {
         Section {
             TextField("Production Notes", text: viewModel.editableBinding($viewModel.productionNotes), axis: .vertical)
                 .lineLimit(3...6)
-                .onChange(of: viewModel.productionNotes) { _, _ in enforceLimitsIfEditable() }
+                .accessibilityLabel("Production notes")
+                .accessibilityHint(viewModel.accessibilityHint(for: .productionNotes))
+            fieldLimitFeedback(.productionNotes)
 
             TextField("Entry Point", text: viewModel.editableBinding($viewModel.entryPoint))
-                .onChange(of: viewModel.entryPoint) { _, _ in enforceLimitsIfEditable() }
+                .accessibilityLabel("Entry point")
+                .accessibilityHint(viewModel.accessibilityHint(for: .entryPoint))
+            fieldLimitFeedback(.entryPoint)
 
             TextField("Parking", text: viewModel.editableBinding($viewModel.parking))
-                .onChange(of: viewModel.parking) { _, _ in enforceLimitsIfEditable() }
+                .accessibilityLabel("Parking")
+                .accessibilityHint(viewModel.accessibilityHint(for: .parking))
+            fieldLimitFeedback(.parking)
 
             TextField("Access", text: viewModel.editableBinding($viewModel.access))
-                .onChange(of: viewModel.access) { _, _ in enforceLimitsIfEditable() }
+                .accessibilityLabel("Access")
+                .accessibilityHint(viewModel.accessibilityHint(for: .access))
+            fieldLimitFeedback(.access)
 
             Picker("Indoor/Outdoor", selection: viewModel.editableBinding($viewModel.indoorOutdoor)) {
                 Text("Not Set").tag("")
@@ -314,14 +335,16 @@ struct EditLocationView: View {
         Section {
             TextField("Details", text: viewModel.editableBinding($viewModel.details), axis: .vertical)
                 .lineLimit(2...5)
-                .onChange(of: viewModel.details) { _, _ in enforceLimitsIfEditable() }
+                .accessibilityLabel("Details")
+                .accessibilityHint(viewModel.accessibilityHint(for: .details))
+            fieldLimitFeedback(.details)
 
-            TextField("Notes", text: viewModel.editableBinding($viewModel.notes), axis: .vertical)
+            TextField("Retired Notes (not saved)", text: .constant(location.notes ?? ""), axis: .vertical)
                 .lineLimit(2...5)
-                .onChange(of: viewModel.notes) { _, _ in enforceLimitsIfEditable() }
+                .disabled(true)
+                .accessibilityLabel("Retired Notes (not saved)")
+                .accessibilityHint("This legacy notes field is not written by the current PATCH contract.")
 
-            TextField("Personal Caption", text: viewModel.editableBinding($viewModel.caption))
-                .onChange(of: viewModel.caption) { _, _ in enforceLimitsIfEditable() }
         } header: {
             Label("Notes", systemImage: AppIcons.noteText)
         }
@@ -331,6 +354,14 @@ struct EditLocationView: View {
         Section {
             TextField("Tags (comma-separated)", text: viewModel.editableBinding($viewModel.tagsText))
                 .textInputAutocapitalization(.none)
+                .accessibilityLabel("Tags, comma-separated")
+                .accessibilityHint(viewModel.tagAccessibilityHint)
+
+            Text(viewModel.tagFeedbackText)
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(viewModel.tagValidationMessage == nil ? Color.secondary : Color.destructive)
+                .accessibilityHidden(viewModel.tagValidationMessage == nil)
 
             if !viewModel.parsedTags.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -345,6 +376,7 @@ struct EditLocationView: View {
                                 .clipShape(Capsule())
                         }
                     }
+
                 }
             }
         } header: {
@@ -352,25 +384,14 @@ struct EditLocationView: View {
         }
     }
 
-    private var ratingSection: some View {
-        Section {
-            HStack {
-                Text("Rating")
-                Spacer()
-                EditLocationRatingPicker(rating: viewModel.editableBinding($viewModel.personalRating))
-            }
-
-            if viewModel.personalRating > 0 {
-                Button("Clear Rating") {
-                    guard viewModel.canEdit else { return }
-                    viewModel.personalRating = 0
-                }
-                .foregroundStyle(Color.destructive)
-                .font(.caption)
-            }
-        } header: {
-            Label("Personal Rating", systemImage: AppIcons.star)
-        }
+    @ViewBuilder
+    private func fieldLimitFeedback(_ field: EditLocationViewModel.LimitedTextField) -> some View {
+        let isInvalid = viewModel.validationMessage(for: field) != nil
+        Text(viewModel.fieldFeedbackText(for: field))
+            .font(.footnote)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(isInvalid ? Color.destructive : Color.secondary)
+            .accessibilityHidden(!isInvalid)
     }
 
     private var photosSection: some View {

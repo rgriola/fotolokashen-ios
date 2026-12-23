@@ -64,15 +64,81 @@ extension KeyedEncodingContainer {
 }
 
 nonisolated struct SiteAssessment: Codable, Equatable, Sendable {
-    var lighting: String?
-    var power: String?
-    var facilities: String?
-    var camera: String?
-    var lodging: String?
-    var parking: String?
-    var access: String?
-    var entryPoint: String?
-    var operatingHours: String?
+    var lighting: String? { didSet { clearedFields.remove(.lighting) } }
+    var power: String? { didSet { clearedFields.remove(.power) } }
+    var facilities: String? { didSet { clearedFields.remove(.facilities) } }
+    var camera: String? { didSet { clearedFields.remove(.camera) } }
+    var lodging: String? { didSet { clearedFields.remove(.lodging) } }
+    var parking: String? { didSet { clearedFields.remove(.parking) } }
+    var access: String? { didSet { clearedFields.remove(.access) } }
+    var entryPoint: String? { didSet { clearedFields.remove(.entryPoint) } }
+    var operatingHours: String? { didSet { clearedFields.remove(.operatingHours) } }
+
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case lighting, power, facilities, camera, lodging, parking, access, entryPoint, operatingHours
+    }
+
+    private var clearedFields: Set<CodingKeys> = []
+
+    init(
+        lighting: String? = nil, power: String? = nil, facilities: String? = nil,
+        camera: String? = nil, lodging: String? = nil, parking: String? = nil,
+        access: String? = nil, entryPoint: String? = nil, operatingHours: String? = nil
+    ) {
+        self.lighting = lighting
+        self.power = power
+        self.facilities = facilities
+        self.camera = camera
+        self.lodging = lodging
+        self.parking = parking
+        self.access = access
+        self.entryPoint = entryPoint
+        self.operatingHours = operatingHours
+    }
+
+    mutating func clearLighting() { lighting = nil; clearedFields.insert(.lighting) }
+    mutating func clearPower() { power = nil; clearedFields.insert(.power) }
+    mutating func clearFacilities() { facilities = nil; clearedFields.insert(.facilities) }
+    mutating func clearCamera() { camera = nil; clearedFields.insert(.camera) }
+    mutating func clearLodging() { lodging = nil; clearedFields.insert(.lodging) }
+    mutating func clearParking() { parking = nil; clearedFields.insert(.parking) }
+    mutating func clearAccess() { access = nil; clearedFields.insert(.access) }
+    mutating func clearEntryPoint() { entryPoint = nil; clearedFields.insert(.entryPoint) }
+    mutating func clearOperatingHours() { operatingHours = nil; clearedFields.insert(.operatingHours) }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            lighting: try container.decodeIfPresent(String.self, forKey: .lighting),
+            power: try container.decodeIfPresent(String.self, forKey: .power),
+            facilities: try container.decodeIfPresent(String.self, forKey: .facilities),
+            camera: try container.decodeIfPresent(String.self, forKey: .camera),
+            lodging: try container.decodeIfPresent(String.self, forKey: .lodging),
+            parking: try container.decodeIfPresent(String.self, forKey: .parking),
+            access: try container.decodeIfPresent(String.self, forKey: .access),
+            entryPoint: try container.decodeIfPresent(String.self, forKey: .entryPoint),
+            operatingHours: try container.decodeIfPresent(String.self, forKey: .operatingHours)
+        )
+        for key in CodingKeys.allCases where container.contains(key) {
+            if try container.decodeNil(forKey: key) { clearedFields.insert(key) }
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        let fields: [(CodingKeys, String?)] = [
+            (.lighting, lighting), (.power, power), (.facilities, facilities),
+            (.camera, camera), (.lodging, lodging), (.parking, parking),
+            (.access, access), (.entryPoint, entryPoint), (.operatingHours, operatingHours)
+        ]
+        for (key, value) in fields {
+            if clearedFields.contains(key) {
+                try container.encodeNil(forKey: key)
+            } else {
+                try container.encodeIfPresent(value, forKey: key)
+            }
+        }
+    }
 }
 
 nonisolated enum SiteAssessmentAvailability: Codable, Equatable, Sendable {
@@ -681,27 +747,26 @@ nonisolated struct UserSaveResponse: Codable {
 nonisolated struct UpdateLocationRequest: Codable {
     // Location fields (shared)
     var name: String?
-    var notes: String?
-    var rating: Double?
+    var rating: Double? { didSet { clearedFields.remove(.rating) } }
     var type: String?
     var productionDate: String? {  // YYYY-MM-DD; nil normally omits
         didSet { shouldClearProductionDate = false }
     }
-    var productionNotes: String?
-    var entryPoint: String?
-    var parking: String?
-    var access: String?
-    var indoorOutdoor: String?
+    var productionNotes: String? { didSet { clearedFields.remove(.productionNotes) } }
+    var entryPoint: String? { didSet { clearedFields.remove(.entryPoint) } }
+    var parking: String? { didSet { clearedFields.remove(.parking) } }
+    var access: String? { didSet { clearedFields.remove(.access) } }
+    var indoorOutdoor: String? { didSet { clearedFields.remove(.indoorOutdoor) } }
     var isPermanent: Bool?
-    var details: String?       // Free-text "Details" field from iOS Create form
-    var operatingHours: String?
-    var contactPerson: String?
-    var contactPhone: String?
+    var details: String? { didSet { clearedFields.remove(.details) } }       // Free-text "Details" field from iOS Create form
+    var operatingHours: String? { didSet { clearedFields.remove(.operatingHours) } }
+    var contactPerson: String? { didSet { clearedFields.remove(.contactPerson) } }
+    var contactPhone: String? { didSet { clearedFields.remove(.contactPhone) } }
     var permitRequired: Bool?
     var permitCost: Double? {
         didSet { shouldClearPermitCost = false }
     }
-    var restrictions: String?
+    var restrictions: String? { didSet { clearedFields.remove(.restrictions) } }
     var siteAssessment: SiteAssessment?
     // Address components
     var street: String?
@@ -710,7 +775,7 @@ nonisolated struct UpdateLocationRequest: Codable {
     var state: String?
     var zipcode: String?
     // UserSave fields (per-user)
-    var tags: [String]?
+    var tags: [String]? { didSet { clearedFields.remove(.tags) } }
     var isFavorite: Bool?
     var personalRating: Double?
     var color: String?
@@ -719,8 +784,31 @@ nonisolated struct UpdateLocationRequest: Codable {
     var expectedUserSaveId: Int?
     var expectedVisibilityPolicy: LocationVisibilityPolicy?
 
+    enum NullableField: Hashable {
+        case rating, productionNotes, entryPoint, parking, access, indoorOutdoor, details, operatingHours, contactPerson, contactPhone, restrictions, tags
+    }
+
+    var clearedFields: Set<NullableField> = []
     var shouldClearProductionDate = false
     var shouldClearPermitCost = false
+
+    mutating func clear(_ field: NullableField) {
+        switch field {
+        case .rating: rating = nil
+        case .productionNotes: productionNotes = nil
+        case .entryPoint: entryPoint = nil
+        case .parking: parking = nil
+        case .access: access = nil
+        case .indoorOutdoor: indoorOutdoor = nil
+        case .details: details = nil
+        case .operatingHours: operatingHours = nil
+        case .contactPerson: contactPerson = nil
+        case .contactPhone: contactPhone = nil
+        case .restrictions: restrictions = nil
+        case .tags: tags = nil
+        }
+        clearedFields.insert(field)
+    }
 
     mutating func clearProductionDate() {
         productionDate = nil
@@ -733,7 +821,7 @@ nonisolated struct UpdateLocationRequest: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, notes, rating, type, productionDate, productionNotes, entryPoint, parking, access
+        case name, rating, type, productionDate, productionNotes, entryPoint, parking, access
         case indoorOutdoor, isPermanent, details, street, number, city, state, zipcode, tags
         case isFavorite, personalRating, color, visibility, expectedVisibilityVersion, expectedUserSaveId
         case expectedVisibilityPolicy
@@ -743,38 +831,85 @@ nonisolated struct UpdateLocationRequest: Codable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encodeIfPresent(name, forKey: .name)
-        try container.encodeIfPresent(notes, forKey: .notes)
-        try container.encodeIfPresent(rating, forKey: .rating)
+        if clearedFields.contains(.rating) {
+            try container.encodeNil(forKey: .rating)
+        } else {
+            try container.encodeIfPresent(rating, forKey: .rating)
+        }
         try container.encodeIfPresent(type, forKey: .type)
         if shouldClearProductionDate {
             try container.encodeNil(forKey: .productionDate)
         } else {
             try container.encodeIfPresent(productionDate, forKey: .productionDate)
         }
-        try container.encodeIfPresent(productionNotes, forKey: .productionNotes)
-        try container.encodeIfPresent(entryPoint, forKey: .entryPoint)
-        try container.encodeIfPresent(parking, forKey: .parking)
-        try container.encodeIfPresent(access, forKey: .access)
-        try container.encodeIfPresent(indoorOutdoor, forKey: .indoorOutdoor)
+        if clearedFields.contains(.productionNotes) {
+            try container.encodeNil(forKey: .productionNotes)
+        } else {
+            try container.encodeIfPresent(productionNotes, forKey: .productionNotes)
+        }
+        if clearedFields.contains(.entryPoint) {
+            try container.encodeNil(forKey: .entryPoint)
+        } else {
+            try container.encodeIfPresent(entryPoint, forKey: .entryPoint)
+        }
+        if clearedFields.contains(.parking) {
+            try container.encodeNil(forKey: .parking)
+        } else {
+            try container.encodeIfPresent(parking, forKey: .parking)
+        }
+        if clearedFields.contains(.access) {
+            try container.encodeNil(forKey: .access)
+        } else {
+            try container.encodeIfPresent(access, forKey: .access)
+        }
+        if clearedFields.contains(.indoorOutdoor) {
+            try container.encodeNil(forKey: .indoorOutdoor)
+        } else {
+            try container.encodeIfPresent(indoorOutdoor, forKey: .indoorOutdoor)
+        }
         try container.encodeIfPresent(isPermanent, forKey: .isPermanent)
-        try container.encodeIfPresent(details, forKey: .details)
-        try container.encodeIfPresent(operatingHours, forKey: .operatingHours)
-        try container.encodeIfPresent(contactPerson, forKey: .contactPerson)
-        try container.encodeIfPresent(contactPhone, forKey: .contactPhone)
+        if clearedFields.contains(.details) {
+            try container.encodeNil(forKey: .details)
+        } else {
+            try container.encodeIfPresent(details, forKey: .details)
+        }
+        if clearedFields.contains(.operatingHours) {
+            try container.encodeNil(forKey: .operatingHours)
+        } else {
+            try container.encodeIfPresent(operatingHours, forKey: .operatingHours)
+        }
+        if clearedFields.contains(.contactPerson) {
+            try container.encodeNil(forKey: .contactPerson)
+        } else {
+            try container.encodeIfPresent(contactPerson, forKey: .contactPerson)
+        }
+        if clearedFields.contains(.contactPhone) {
+            try container.encodeNil(forKey: .contactPhone)
+        } else {
+            try container.encodeIfPresent(contactPhone, forKey: .contactPhone)
+        }
         try container.encodeIfPresent(permitRequired, forKey: .permitRequired)
         if shouldClearPermitCost {
             try container.encodeNil(forKey: .permitCost)
         } else {
             try container.encodeIfPresent(permitCost, forKey: .permitCost)
         }
-        try container.encodeIfPresent(restrictions, forKey: .restrictions)
+        if clearedFields.contains(.restrictions) {
+            try container.encodeNil(forKey: .restrictions)
+        } else {
+            try container.encodeIfPresent(restrictions, forKey: .restrictions)
+        }
         try container.encodeIfPresent(siteAssessment, forKey: .siteAssessment)
         try container.encodeIfPresent(street, forKey: .street)
         try container.encodeIfPresent(number, forKey: .number)
         try container.encodeIfPresent(city, forKey: .city)
         try container.encodeIfPresent(state, forKey: .state)
         try container.encodeIfPresent(zipcode, forKey: .zipcode)
-        try container.encodeIfPresent(tags, forKey: .tags)
+        if clearedFields.contains(.tags) {
+            try container.encodeNil(forKey: .tags)
+        } else {
+            try container.encodeIfPresent(tags, forKey: .tags)
+        }
         try container.encodeIfPresent(isFavorite, forKey: .isFavorite)
         try container.encodeIfPresent(personalRating, forKey: .personalRating)
         try container.encodeIfPresent(color, forKey: .color)
@@ -790,8 +925,8 @@ extension UpdateLocationRequest {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.init()
         name = try container.decodeIfPresent(String.self, forKey: .name)
-        notes = try container.decodeIfPresent(String.self, forKey: .notes)
         rating = try container.decodeIfPresent(Double.self, forKey: .rating)
+        if container.contains(.rating), try container.decodeNil(forKey: .rating) { clear(.rating) }
         type = try container.decodeIfPresent(String.self, forKey: .type)
         if container.contains(.productionDate), try container.decodeNil(forKey: .productionDate) {
             clearProductionDate()
@@ -799,15 +934,24 @@ extension UpdateLocationRequest {
             productionDate = try container.decodeIfPresent(String.self, forKey: .productionDate)
         }
         productionNotes = try container.decodeIfPresent(String.self, forKey: .productionNotes)
+        if container.contains(.productionNotes), try container.decodeNil(forKey: .productionNotes) { clear(.productionNotes) }
         entryPoint = try container.decodeIfPresent(String.self, forKey: .entryPoint)
+        if container.contains(.entryPoint), try container.decodeNil(forKey: .entryPoint) { clear(.entryPoint) }
         parking = try container.decodeIfPresent(String.self, forKey: .parking)
+        if container.contains(.parking), try container.decodeNil(forKey: .parking) { clear(.parking) }
         access = try container.decodeIfPresent(String.self, forKey: .access)
+        if container.contains(.access), try container.decodeNil(forKey: .access) { clear(.access) }
         indoorOutdoor = try container.decodeIfPresent(String.self, forKey: .indoorOutdoor)
+        if container.contains(.indoorOutdoor), try container.decodeNil(forKey: .indoorOutdoor) { clear(.indoorOutdoor) }
         isPermanent = try container.decodeIfPresent(Bool.self, forKey: .isPermanent)
         details = try container.decodeIfPresent(String.self, forKey: .details)
+        if container.contains(.details), try container.decodeNil(forKey: .details) { clear(.details) }
         operatingHours = try container.decodeIfPresent(String.self, forKey: .operatingHours)
+        if container.contains(.operatingHours), try container.decodeNil(forKey: .operatingHours) { clear(.operatingHours) }
         contactPerson = try container.decodeIfPresent(String.self, forKey: .contactPerson)
+        if container.contains(.contactPerson), try container.decodeNil(forKey: .contactPerson) { clear(.contactPerson) }
         contactPhone = try container.decodeIfPresent(String.self, forKey: .contactPhone)
+        if container.contains(.contactPhone), try container.decodeNil(forKey: .contactPhone) { clear(.contactPhone) }
         permitRequired = try container.decodeIfPresent(Bool.self, forKey: .permitRequired)
         if container.contains(.permitCost), try container.decodeNil(forKey: .permitCost) {
             clearPermitCost()
@@ -815,13 +959,17 @@ extension UpdateLocationRequest {
             permitCost = try container.decodeIfPresent(Double.self, forKey: .permitCost)
         }
         restrictions = try container.decodeIfPresent(String.self, forKey: .restrictions)
-        siteAssessment = try container.decodeIfPresent(SiteAssessment.self, forKey: .siteAssessment)
+        if container.contains(.restrictions), try container.decodeNil(forKey: .restrictions) { clear(.restrictions) }
+        if container.contains(.siteAssessment) {
+            siteAssessment = try container.decode(SiteAssessment.self, forKey: .siteAssessment)
+        }
         street = try container.decodeIfPresent(String.self, forKey: .street)
         number = try container.decodeIfPresent(String.self, forKey: .number)
         city = try container.decodeIfPresent(String.self, forKey: .city)
         state = try container.decodeIfPresent(String.self, forKey: .state)
         zipcode = try container.decodeIfPresent(String.self, forKey: .zipcode)
         tags = try container.decodeIfPresent([String].self, forKey: .tags)
+        if container.contains(.tags), try container.decodeNil(forKey: .tags) { clear(.tags) }
         isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite)
         personalRating = try container.decodeIfPresent(Double.self, forKey: .personalRating)
         color = try container.decodeIfPresent(String.self, forKey: .color)

@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 23, 2026, 12:03 PM EST
+**Last updated:** December 23, 2026, 1:05 PM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -108,7 +108,13 @@ blocks creation if the audience or availability is unconfirmed or an active
 link exists. A visibility save followed by an unconfirmed photo deletion
 reports partial success and requires a refresh.
 
-The focused iOS contract, visibility and sharing test run passed 102 tests.
+The follow-up adds explicit nullable-field and nested-assessment clearing,
+changed-value validation, and partial-save reporting for photo deletion
+without a visibility change. The edit form no longer offers personal rating
+or location caption; stored values remain untouched. Legacy notes are read-only
+because the current location PATCH does not write them.
+
+The latest focused iOS contract, validation and save test run passed 64 tests.
 SwiftLint reported no errors in the changed Swift files; warnings remain.
 Remaining Phase 1 work includes completing field and clearing coverage,
 end-to-end conflict and uncertain-response testing, and cross-platform
@@ -150,7 +156,8 @@ cross-platform round trips are verified once UI and integration phases are ready
 - [ ] Support clearing and safely preserving unchanged data.
 - [ ] Track form, tag and photo changes; confirm save/discard.
 - [ ] Remove personal-rating and location-caption controls from iOS UI without
-      deleting existing data; keep photo captions.
+      deleting existing data; edit controls are removed, while other screens
+      still need review. Keep photo captions.
 - [ ] Preserve visibility concurrency and read-only location coordinates.
 
 **Exit:** Edits and clears round-trip across both platforms; discard makes no writes.
@@ -161,8 +168,7 @@ cross-platform round trips are verified once UI and integration phases are ready
 - [ ] Match current web limits, secure upload and signed-image behavior.
 - [ ] Handle partial uploads, deletes and interrupted saves with explicit,
       actionable recovery; do not claim all changes succeeded.
-      The existing edit path without a visibility change still needs explicit
-      photo-deletion failure handling.
+      Confirm end-to-end refresh after an uncertain metadata save and deletion.
 
 **Exit:** Changes survive refresh on both platforms, including recovery paths.
 
