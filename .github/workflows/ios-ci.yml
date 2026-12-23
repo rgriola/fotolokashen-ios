@@ -1,0 +1,49 @@
+name: iOS CI
+
+on:
+  push:
+    branches: [main, feature/ios-location-web-parity]
+  pull_request:
+    branches: [main, feature/ios-location-web-parity]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: Build and unit tests
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare nonproduction configuration
+        run: bash .github/scripts/prepare-ios-ci.sh
+      - name: Select an available iPhone simulator
+        id: simulator
+        run: |
+          device=$(xcrun simctl list devices available --json | jq -r \
+            '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] |
+              select(.isAvailable and (.name | startswith("iPhone")))] | first | .udid // empty')
+          if [ -z "$device" ]; then
+            echo "::error::No available iPhone simulator was found."
+            exit 1
+          fi
+          echo "id=$device" >> "$GITHUB_OUTPUT"
+      - name: Build and run unit tests
+        env:
+          SIMULATOR_ID: ${{ steps.simulator.outputs.id }}
+        run: |
+          xcodebuild test \
+            -project fotolokashen/Fotolokashen.xcodeproj \
+            -scheme fotolokashen \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -only-testing:fotolokashenTests \
+            -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGN_IDENTITY=- \
+            DEVELOPMENT_TEAM= \
+            'BACKEND_BASE_URL=https://ci.invalid' \
+            GOOGLE_MAPS_API_KEY=CI_PLACEHOLDER
