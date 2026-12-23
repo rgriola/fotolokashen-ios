@@ -15,8 +15,10 @@ permissions:
 jobs:
   analyze:
     name: Analyze Swift
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     permissions:
       contents: read
       security-events: write
@@ -26,11 +28,6 @@ jobs:
           persist-credentials: false
       - name: Prepare nonproduction configuration
         run: bash .github/scripts/prepare-ios-ci.sh
-      - name: Resolve Swift packages
-        run: |
-          xcodebuild -resolvePackageDependencies \
-            -project fotolokashen/Fotolokashen.xcodeproj \
-            -scheme fotolokashen
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           languages: swift
@@ -41,7 +38,6 @@ jobs:
             -project fotolokashen/Fotolokashen.xcodeproj \
             -scheme fotolokashen \
             -destination 'generic/platform=iOS Simulator' \
-            -disableAutomaticPackageResolution \
             ARCHS=arm64 \
             CODE_SIGNING_ALLOWED=NO \
             'BACKEND_BASE_URL=https://ci.invalid' \
