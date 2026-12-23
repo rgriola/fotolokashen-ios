@@ -9,6 +9,7 @@ import UIKit
 struct EditLocationView: View {
     var onLocationUpdated: ((Location) -> Void)?
     var onVisibilityUnconfirmed: ((Location?) -> Void)?
+    var onSavePartiallyCompleted: ((Location) -> Void)?
 
     @State private var viewModel: EditLocationViewModel
     @Environment(\.dismiss) var dismiss
@@ -16,6 +17,7 @@ struct EditLocationView: View {
     // UI-only sheet/alert state
     @State private var showingSuccess = false
     @State private var showingVisibilityNotConfirmed = false
+    @State private var showingPartialSave = false
     @State private var showingSaveError = false
     @State private var saveIncludedPhotoDeletions = false
     @State private var showingDeletePhotoConfirmation = false
@@ -24,10 +26,12 @@ struct EditLocationView: View {
     init(
         location: Location,
         onLocationUpdated: ((Location) -> Void)? = nil,
-        onVisibilityUnconfirmed: ((Location?) -> Void)? = nil
+        onVisibilityUnconfirmed: ((Location?) -> Void)? = nil,
+        onSavePartiallyCompleted: ((Location) -> Void)? = nil
     ) {
         self.onLocationUpdated = onLocationUpdated
         self.onVisibilityUnconfirmed = onVisibilityUnconfirmed
+        self.onSavePartiallyCompleted = onSavePartiallyCompleted
         _viewModel = State(initialValue: EditLocationViewModel(location: location))
     }
 
@@ -52,10 +56,10 @@ struct EditLocationView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
-                        guard viewModel.canEdit else { return }
+                        guard !viewModel.isSaving else { return }
                         dismiss()
                     }
-                    .disabled(!viewModel.canEdit)
+                    .disabled(viewModel.isSaving)
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
@@ -76,7 +80,13 @@ struct EditLocationView: View {
                                 argument: String(localized: "Saving location")
                             )
                             Task {
-                                if let updated = await viewModel.saveChanges(preparedSave) {
+                                let updated = await viewModel.saveChanges(preparedSave)
+                                if viewModel.savePartiallyCompleted {
+                                    if let confirmed = viewModel.pendingConfirmedPartialLocation {
+                                        onSavePartiallyCompleted?(confirmed)
+                                    }
+                                    showingPartialSave = true
+                                } else if let updated {
                                     if viewModel.visibilityNeedsConfirmation {
                                         onVisibilityUnconfirmed?(updated)
                                         showingVisibilityNotConfirmed = true
@@ -103,22 +113,35 @@ struct EditLocationView: View {
             } message: {
                 Text("Location updated successfully!")
             }
+            .alert("Partially Saved", isPresented: $showingPartialSave) {
+                Button("Close Editor") { dismiss() }
+            } message: {
+                Text("Visibility and metadata were saved, but photo deletion or the current photo state could not be fully confirmed. Do not retry this draft. Close the editor, refresh the location, and check its photos before making further changes.")
+            }
             .alert("Visibility Not Confirmed", isPresented: $showingVisibilityNotConfirmed) {
-                Button("Continue Editing", role: .cancel) {}
+                Button("Close Editor", role: .cancel) { dismiss() }
             } message: {
                 if saveIncludedPhotoDeletions {
-                    Text("The requested audience was not confirmed. Some marked photos may already have been deleted. Close this editor, refresh your location list, then reopen the location and choose the audience again.")
+                    Text("The requested audience was not confirmed. This editor cannot safely retry the stale selection. Some marked photos may already have been deleted. Close this editor, refresh your location list, then reopen the location and choose the audience again.")
                 } else {
-                    Text("The requested audience was not confirmed. Close this editor, refresh your location list, then reopen the location and choose the audience again.")
+                    Text("The requested audience was not confirmed. This editor cannot safely retry the stale selection. Close this editor, refresh your location list, then reopen the location and choose the audience again.")
                 }
             }
             .alert("Save Not Confirmed", isPresented: $showingSaveError) {
-                Button("OK", role: .cancel) {}
+                if viewModel.requiresFreshVisibilitySelection {
+                    Button("Close Editor", role: .cancel) { dismiss() }
+                } else {
+                    Button("OK", role: .cancel) {}
+                }
             } message: {
                 if let error = viewModel.errorMessage {
                     Text(error)
                 }
-                if saveIncludedPhotoDeletions {
+                if viewModel.requiresFreshVisibilitySelection && saveIncludedPhotoDeletions {
+                    Text("The visibility change was not confirmed. Do not retry this draft. Some marked photos may already have been deleted. Close this editor, refresh your location list, then reopen the location and choose the audience again.")
+                } else if viewModel.requiresFreshVisibilitySelection {
+                    Text("The visibility change was not confirmed. Do not retry this draft. Close this editor, refresh your location list, then reopen the location and choose the audience again.")
+                } else if saveIncludedPhotoDeletions {
                     Text("Your changes may or may not have been saved. If you requested a visibility change, the audience is not confirmed. Some marked photos may already have been deleted. Close this editor, refresh your location list, then reopen the location before retrying.")
                 } else {
                     Text("Your changes may or may not have been saved. If you requested a visibility change, the audience is not confirmed. Close this editor, refresh your location list, then reopen the location before retrying.")
@@ -140,9 +163,11 @@ struct EditLocationView: View {
                 Text("This photo will be permanently deleted when you save.")
             }
         }
-        .interactiveDismissDisabled(!viewModel.canEdit)
+        .interactiveDismissDisabled(viewModel.isSaving)
         .task {
-            await viewModel.loadPhotos()
+            async let photos: Void = viewModel.loadPhotos()
+            async let policy: Void = viewModel.loadVisibilityPolicy()
+            _ = await (photos, policy)
         }
     }
 
@@ -190,23 +215,36 @@ struct EditLocationView: View {
                 visibilityOption(.following).tag(Optional.some(LocationVisibility.following))
             }
             .pickerStyle(.inline)
+            .disabled(viewModel.visibilityPolicy == nil)
             .accessibilityHint("Choose a draft audience. Only a confirming response from the server verifies who can view this saved location.")
         } header: {
             Label("Location Visibility", systemImage: AppIcons.eye)
         } footer: {
-            Text("This selection is a draft. Only a confirming response from the server verifies who can view this saved location.")
+            if viewModel.visibilityPolicy == nil {
+                Text("The current audience policy could not be confirmed. Refresh the location before changing its visibility.")
+            } else {
+                Text("This selection is a draft. Only a confirming response from the server verifies who can view this saved location.")
+            }
         }
     }
 
     private func visibilityOption(_ visibility: LocationVisibility?) -> some View {
         let presentation = LocationVisibilityPresentation(visibility: visibility, isOwner: true)
-        let audienceDescription = visibility?.isConfirmed == true
-            ? "If confirmed, this would apply: \(presentation.audienceDescription)"
+        let isFollowing = visibility?.isConfirmed == true && visibility?.value == .following
+        let audienceTitle = isFollowing
+            ? viewModel.visibilityPolicy?.followingAudienceTitle ?? "Audience unavailable"
+            : presentation.title
+        let rawAudienceDescription = isFollowing
+            ? viewModel.visibilityPolicy?.followingAudienceDescription
+                ?? "The saved-location audience could not be confirmed"
             : presentation.audienceDescription
+        let audienceDescription = visibility?.isConfirmed == true
+            ? "If confirmed, this would apply: \(rawAudienceDescription)"
+            : rawAudienceDescription
 
         return Label {
             VStack(alignment: .leading, spacing: 2) {
-                Text(presentation.title)
+                Text(audienceTitle)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(audienceDescription)
                     .font(.subheadline)
@@ -218,7 +256,7 @@ struct EditLocationView: View {
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("\(presentation.title). \(audienceDescription)."))
+        .accessibilityLabel(Text("\(audienceTitle). \(audienceDescription)."))
         .accessibilityAddTraits(viewModel.visibility == visibility ? .isSelected : [])
     }
 

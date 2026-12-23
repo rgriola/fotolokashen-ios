@@ -19,6 +19,7 @@ struct LocationShareManagementView: View {
     init(location: Location, service: LocationShareService = .shared) {
         _model = State(initialValue: LocationShareManagementModel(
             locationID: location.id,
+            visibility: location.confirmedVisibility,
             service: service
         ))
         self.locationName = location.name
@@ -38,14 +39,21 @@ struct LocationShareManagementView: View {
                         .font(.subheadline)
                         .foregroundStyle(Color.secondary)
                         .accessibilityElement(children: .combine)
+                    Text(model.locationAudienceDescription(for: visibility))
+                        .font(.subheadline)
+                        .foregroundStyle(Color.secondary)
+                        .accessibilityElement(children: .combine)
                 } header: {
-                    Text("Link access")
+                    Text("Link and location access")
                         .accessibilityAddTraits(.isHeader)
                 }
 
                 Section {
                     Button {
-                        if let warning = ShareVisibilityWarning.warning(for: visibility) {
+                        if let warning = ShareVisibilityWarning.warning(
+                            for: visibility,
+                            policy: model.visibilityPolicy
+                        ) {
                             pendingWarning = warning
                         } else {
                             model.createLink()
@@ -55,9 +63,16 @@ struct LocationShareManagementView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                     }
-                    .disabled(model.isCreating || model.shareURL != nil)
+                    .disabled(model.isCreating || model.shareURL != nil || !model.canCreateLink)
                     .accessibilityElement(children: .combine)
                     .accessibilityFocused($focusedControl, equals: .create)
+
+                    if !model.canCreateLink {
+                        Text(model.shareAvailabilityDescription)
+                            .font(.footnote)
+                            .foregroundStyle(Color.secondary)
+                            .accessibilityElement(children: .combine)
+                    }
 
                     if model.isCreating {
                         ProgressView("Creating link…")
@@ -161,6 +176,7 @@ struct LocationShareManagementView: View {
                 pendingWarning = nil
                 model.createLink()
             }
+            .disabled(!model.canCreateLink)
             Button("Cancel", role: .cancel) {
                 pendingWarning = nil
             }
@@ -235,6 +251,7 @@ struct LocationShareManagementView: View {
 @MainActor
 final class LocationShareManagementModel {
     private let locationID: Int
+    private let visibility: LocationVisibility?
     private let service: LocationShareService
     @ObservationIgnored private var sessionID: UUID?
     @ObservationIgnored private var listGeneration = 0
@@ -244,6 +261,9 @@ final class LocationShareManagementModel {
     // Keep successful revocations as tombstones for this model's lifetime. Even a
     // later refresh can return a snapshot taken before the revoke completed.
     @ObservationIgnored private var revokedShareIDs: Set<Int> = []
+    // A listing may also predate a successful creation, even after a refresh.
+    // Retain locally created links until revoked or this model is discarded.
+    @ObservationIgnored private var createdShares: [Int: ManagedLocationShare] = [:]
 
     private(set) var links: [ManagedLocationShare] = []
     private(set) var isLoading = false
@@ -251,10 +271,69 @@ final class LocationShareManagementModel {
     private(set) var revokingShareIDs: Set<Int> = []
     private(set) var shareURL: URL?
     private(set) var errorMessage: String?
+    private(set) var visibilityPolicy: LocationVisibilityPolicy?
+    private(set) var canCreateShare: Bool?
+    private(set) var shareBlockReason: LocationShareBlockReason?
 
-    init(locationID: Int, service: LocationShareService) {
+    var canCreateLink: Bool {
+        visibility?.isConfirmed == true &&
+            visibility?.value != .private &&
+            visibilityPolicy != nil &&
+            canCreateShare == true &&
+            links.isEmpty
+    }
+
+    var shareAvailabilityDescription: String {
+        guard visibility?.isConfirmed == true else {
+            return "The saved-location audience could not be confirmed. Refresh the location before creating a link."
+        }
+        guard visibilityPolicy != nil, let canCreateShare else {
+            return "Sharing availability could not be confirmed. Reload before creating a link."
+        }
+        if visibility?.value == .private {
+            return canCreateShare
+                ? "The saved visibility and server availability do not match. Refresh the location before creating a link."
+                : "A private location cannot create a share link."
+        }
+        guard canCreateShare else {
+            switch shareBlockReason {
+            case .some(.privateAccount):
+                return "A private account cannot create a share link."
+            case .some(.privateLocation):
+                return "A private location cannot create a share link."
+            case .some(.notCreator):
+                return "Only the location creator can create a share link."
+            case .some(.unavailable), .none:
+                return "Sharing is currently unavailable."
+            }
+        }
+        guard links.isEmpty else {
+            return "Revoke existing links, or wait for them to expire and reopen this screen."
+        }
+        return "Sharing availability is confirmed."
+    }
+
+    init(locationID: Int, visibility: LocationVisibility?, service: LocationShareService) {
         self.locationID = locationID
+        self.visibility = visibility
         self.service = service
+    }
+
+    func locationAudienceDescription(for visibility: LocationVisibility?) -> String {
+        guard let visibility, visibility.isConfirmed else {
+            return "Saved-location audience: unconfirmed."
+        }
+        switch visibility.value {
+        case .public:
+            return "Last confirmed saved-location visibility: anyone can view."
+        case .private:
+            return "Last confirmed saved-location visibility: only you can view."
+        case .following:
+            guard let visibilityPolicy else {
+                return "Saved-location audience: unavailable until the current policy is confirmed."
+            }
+            return "Last confirmed saved-location visibility: \(visibilityPolicy.followingAudienceDescription)"
+        }
     }
 
     func activate() {
@@ -274,6 +353,9 @@ final class LocationShareManagementModel {
         revokeTasks.removeAll()
         isLoading = false
         isCreating = false
+        visibilityPolicy = nil
+        canCreateShare = nil
+        shareBlockReason = nil
         revokingShareIDs.removeAll()
         shareURL = nil
         errorMessage = nil
@@ -284,6 +366,9 @@ final class LocationShareManagementModel {
         listTask?.cancel()
         listGeneration += 1
         let generation = listGeneration
+        visibilityPolicy = nil
+        canCreateShare = nil
+        shareBlockReason = nil
         isLoading = true
         listTask = Task {
             defer {
@@ -296,10 +381,18 @@ final class LocationShareManagementModel {
                   generation == listGeneration, !Task.isCancelled else { return }
 
             do {
-                let result = try await service.list(locationID: locationID)
+                let result = try await service.management(locationID: locationID)
                 guard self.sessionID == sessionID,
                       generation == listGeneration, !Task.isCancelled else { return }
-                links = result.filter { !revokedShareIDs.contains($0.shareId) }
+                var refreshed = result.shares.filter { !revokedShareIDs.contains($0.shareId) }
+                let listedIDs = Set(refreshed.map(\.shareId))
+                refreshed.append(contentsOf: createdShares.values
+                    .filter { !listedIDs.contains($0.shareId) && !revokedShareIDs.contains($0.shareId) }
+                    .sorted { $0.shareId < $1.shareId })
+                links = refreshed
+                visibilityPolicy = result.visibilityPolicy
+                canCreateShare = result.canCreateShare
+                shareBlockReason = result.shareBlockReason
                 errorMessage = nil
             } catch {
                 guard self.sessionID == sessionID,
@@ -310,7 +403,7 @@ final class LocationShareManagementModel {
     }
 
     func createLink() {
-        guard let sessionID, !isCreating, shareURL == nil else { return }
+        guard let sessionID, !isCreating, shareURL == nil, canCreateLink else { return }
         isCreating = true
         errorMessage = nil
         createTask = Task {
@@ -325,6 +418,14 @@ final class LocationShareManagementModel {
             do {
                 let created = try await service.create(locationID: locationID)
                 guard self.sessionID == sessionID, !Task.isCancelled else { return }
+                let link = ManagedLocationShare(
+                    shareId: created.shareId,
+                    createdAt: ISO8601DateFormatter().string(from: Date()),
+                    expiresAt: created.expiresAt
+                )
+                createdShares[link.shareId] = link
+                links.removeAll { $0.shareId == link.shareId }
+                links.append(link)
                 shareURL = created.url
                 loadLinks(force: true)
             } catch {
@@ -352,6 +453,7 @@ final class LocationShareManagementModel {
                 try await service.revoke(locationID: locationID, shareID: shareID)
                 guard self.sessionID == sessionID, !Task.isCancelled else { return }
                 revokedShareIDs.insert(shareID)
+                createdShares.removeValue(forKey: shareID)
                 links.removeAll { $0.shareId == shareID }
             } catch {
                 guard self.sessionID == sessionID, !Task.isCancelled else { return }

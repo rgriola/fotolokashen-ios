@@ -27,6 +27,27 @@ nonisolated struct LocationShareService: Sendable {
         return response.shares
     }
 
+    func management(locationID: Int) async throws -> LocationShareListing {
+        let response: LocationShareManagementResponse = try await client.get(
+            "/api/locations/\(locationID)/share",
+            authenticated: true
+        )
+        return LocationShareListing(
+            shares: response.shares,
+            visibilityPolicy: response.visibilityPolicy,
+            canCreateShare: response.canCreateShare,
+            shareBlockReason: response.shareBlockReason
+        )
+    }
+
+    func visibilityPolicy(locationID: Int) async throws -> LocationVisibilityPolicy {
+        let listing = try await management(locationID: locationID)
+        guard let policy = listing.visibilityPolicy else {
+            throw LocationShareServiceError.visibilityPolicyUnavailable
+        }
+        return policy
+    }
+
     func revoke(locationID: Int, shareID: Int) async throws {
         let response: RevokeLocationShareResponse = try await client.delete(
             "/api/locations/\(locationID)/share/\(shareID)",
@@ -60,6 +81,54 @@ nonisolated struct ManagedLocationShare: Codable, Identifiable, Equatable, Senda
     let expiresAt: String
 
     var id: Int { shareId }
+}
+
+nonisolated struct LocationShareListing: Sendable {
+    let shares: [ManagedLocationShare]
+    var visibilityPolicy: LocationVisibilityPolicy?
+    var canCreateShare: Bool?
+    let shareBlockReason: LocationShareBlockReason?
+
+    init(
+        shares: [ManagedLocationShare],
+        visibilityPolicy: LocationVisibilityPolicy? = nil,
+        canCreateShare: Bool? = nil,
+        shareBlockReason: LocationShareBlockReason? = nil
+    ) {
+        self.shares = shares
+        self.visibilityPolicy = visibilityPolicy
+        self.canCreateShare = canCreateShare
+        self.shareBlockReason = shareBlockReason
+    }
+}
+
+nonisolated enum LocationVisibilityPolicy: String, Codable, Sendable {
+    case peopleIFollow = "people_i_follow"
+    case followers
+    case approvedFollowers = "approved_followers"
+
+    var followingAudienceTitle: String {
+        switch self {
+        case .peopleIFollow: return "People You Follow"
+        case .followers: return "Your Followers"
+        case .approvedFollowers: return "Your Approved Followers"
+        }
+    }
+
+    var followingAudienceDescription: String {
+        switch self {
+        case .peopleIFollow: return "You and people you follow can view this saved location."
+        case .followers: return "You and people who follow you can view this saved location."
+        case .approvedFollowers: return "You and people you approved to follow you can view this saved location."
+        }
+    }
+}
+
+nonisolated enum LocationShareBlockReason: String, Codable, Sendable {
+    case privateAccount = "private_account"
+    case privateLocation = "private_location"
+    case notCreator = "not_creator"
+    case unavailable
 }
 
 nonisolated struct PublicSharedLocation: Decodable, Equatable, Sendable {
@@ -133,6 +202,13 @@ private nonisolated struct LocationShareListResponse: Decodable, Sendable {
     let shares: [ManagedLocationShare]
 }
 
+private nonisolated struct LocationShareManagementResponse: Decodable, Sendable {
+    let shares: [ManagedLocationShare]
+    let visibilityPolicy: LocationVisibilityPolicy?
+    let canCreateShare: Bool?
+    let shareBlockReason: LocationShareBlockReason?
+}
+
 private nonisolated struct RevokeLocationShareResponse: Decodable, Sendable {
     let success: Bool
     let revokedAt: String
@@ -146,6 +222,7 @@ enum LocationShareServiceError: Error {
     case invalidToken
     case invalidShareURL
     case revokeFailed
+    case visibilityPolicyUnavailable
 }
 
 nonisolated enum ShareLinkURLValidator {
