@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 24, 2026, 1:00 AM EST
+**Last updated:** December 24, 2026, 1:07 AM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -143,6 +143,8 @@ rules for changed tags. It preserves untouched legacy tags on unrelated edits.
 The environment picker retains the original unsupported value as an option;
 only an explicit canonical selection or clear changes it. Focused simulator
 tests cover the request behavior; visual UI and live integration remain unverified.
+Create-request encoding tests now cover all optional web metadata fields,
+omission when unset, and preservation of explicit `false` and zero values.
 Public-profile photo responses now retain photo captions through read-only
 detail loading and refresh. Location captions remain separate.
 Public and friends feed models retain the server's omitted, null or object
