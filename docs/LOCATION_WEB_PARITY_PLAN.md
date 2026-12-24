@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 24, 2026, 1:11 AM EST
+**Last updated:** December 24, 2026, 1:15 AM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -145,8 +145,8 @@ only an explicit canonical selection or clear changes it. Focused simulator
 tests cover the request behavior; visual UI and live integration remain unverified.
 Create-request encoding tests now cover all optional web metadata fields,
 omission when unset, and preservation of explicit `false` and zero values.
-Create and update response tests verify owner metadata decoding and round trips,
-including assessment omission, null and object states.
+Owner create, list, detail and update responses now verify metadata decoding
+and round trips, including assessment omission, null and object states.
 Public-profile photo responses now retain photo captions through read-only
 detail loading and refresh. Location captions remain separate.
 Public and friends feed models retain the server's omitted, null or object
