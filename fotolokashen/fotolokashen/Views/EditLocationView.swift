@@ -9,7 +9,7 @@ import UIKit
 struct EditLocationView: View {
     var onLocationUpdated: ((Location) -> Void)?
     var onVisibilityUnconfirmed: ((Location?) -> Void)?
-    var onSavePartiallyCompleted: ((Location) -> Void)?
+    var onSavePartiallyCompleted: ((Location?) -> Void)?
 
     @State private var viewModel: EditLocationViewModel
     @Environment(\.dismiss) var dismiss
@@ -27,7 +27,7 @@ struct EditLocationView: View {
         location: Location,
         onLocationUpdated: ((Location) -> Void)? = nil,
         onVisibilityUnconfirmed: ((Location?) -> Void)? = nil,
-        onSavePartiallyCompleted: ((Location) -> Void)? = nil
+        onSavePartiallyCompleted: ((Location?) -> Void)? = nil
     ) {
         self.onLocationUpdated = onLocationUpdated
         self.onVisibilityUnconfirmed = onVisibilityUnconfirmed
@@ -179,7 +179,12 @@ struct EditLocationView: View {
                 Text("This photo will be permanently deleted when you save.")
             }
         }
-        .interactiveDismissDisabled(viewModel.isSaving)
+        .interactiveDismissDisabled(viewModel.isSaving || viewModel.savePartiallyCompleted)
+        .onDisappear {
+            if viewModel.partialSaveStatus == .patchUnconfirmed {
+                onSavePartiallyCompleted?(nil)
+            }
+        }
         .task {
             async let photos: Void = viewModel.loadPhotos()
             async let policy: Void = viewModel.loadVisibilityPolicy()

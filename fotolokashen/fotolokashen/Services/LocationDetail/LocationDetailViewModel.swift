@@ -181,6 +181,7 @@ final class LocationDetailViewModel {
     @ObservationIgnored private var detailRequestGeneration: UInt64 = 0
     @ObservationIgnored private var appliedEditGeneration: UInt64 = 0
     @ObservationIgnored private var photoLoadGeneration: UInt64 = 0
+    @ObservationIgnored private var requiresEditRefresh = false
 
     private static let photoRefreshRetryDelay: TimeInterval = 30
     private static let photoRefreshSafetyMargin: TimeInterval = 60
@@ -450,7 +451,12 @@ final class LocationDetailViewModel {
     /// Loads the wrapped `UserSave` payload (owner mode only). Provides
     /// creator info shown next to the "Added" date in the header.
     func loadUserSaveDetails() async {
+        let recoveringEdit = requiresEditRefresh
+        let generation = appliedEditGeneration
         await loadUserSaveDetails(forEditGeneration: nil)
+        if recoveringEdit, !requiresEditRefresh, hasVerifiedSavedLocationAccess {
+            await loadPhotos(forEditGeneration: generation)
+        }
     }
 
     func invalidateSavedLocationAccess() {
@@ -535,6 +541,12 @@ final class LocationDetailViewModel {
             since: request.visibilitySnapshot
         )
         var location = currentLocation
+        if requiresEditRefresh, let validDetails {
+            location = repository.applyLocationUpdate(
+                validDetails.unwrappedLocation, for: location, since: request.visibilitySnapshot
+            )
+            requiresEditRefresh = false
+        }
         location.visibility = visibility
         location.visibilityVersion = repository.effectiveVisibilityVersion(for: validDetails?.unwrappedLocation ?? location)
         currentLocation = location
@@ -542,7 +554,28 @@ final class LocationDetailViewModel {
         return true
     }
 
-    // MARK: - Edit Apply
+}
+
+// MARK: - Edit Apply
+
+extension LocationDetailViewModel {
+    /// Hide stale data until an authorized detail read follows an uncertain save.
+    @discardableResult
+    func recordUnconfirmedEdit() -> UInt64 {
+        detailRequestGeneration &+= 1
+        appliedEditGeneration &+= 1
+        photoLoadGeneration &+= 1
+        requiresEditRefresh = true
+        hasVerifiedSavedLocationAccess = false
+        userSaveDetails = nil
+        isLoadingDetails = true
+        var location = currentLocation
+        location.photos = nil
+        currentLocation = location
+        photos = []
+        isLoadingPhotos = true
+        return appliedEditGeneration
+    }
 
     /// Record the edit synchronously, before scheduling its reload task.
     @discardableResult
@@ -568,7 +601,8 @@ final class LocationDetailViewModel {
     func reloadEdited(_ generation: UInt64) async {
         guard appliedEditGeneration == generation, hasCurrentSession else { return }
         await loadUserSaveDetails(forEditGeneration: generation)
-        guard appliedEditGeneration == generation, hasCurrentSession else { return }
+        guard appliedEditGeneration == generation, hasCurrentSession,
+              !requiresEditRefresh else { return }
         await loadPhotos(forEditGeneration: generation)
     }
 
