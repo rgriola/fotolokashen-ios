@@ -7,12 +7,6 @@ import SwiftUI
 /// the multi-photo save pipeline live in `CreateLocationViewModel`. The view
 /// keeps `PhotoPickerViewModel` as a separate `@State` (it's the photo
 /// pipeline VM) and passes it to the create VM at save time.
-///
-// REVIEW: Still missing — caption, tags, personalRating, isFavorite, color at
-// create time. `CreateLocationRequest` doesn't carry these fields and the
-// server's POST /api/locations doesn't accept them, so adding them requires
-// either (a) a CREATE → PATCH chain client-side, or (b) a server-side schema
-// change. Tracked as a follow-up to Phase 2a.
 struct CreateLocationView: View {
 
     @State private var viewModel: CreateLocationViewModel

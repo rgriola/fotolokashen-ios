@@ -38,9 +38,6 @@ final class LocationService {
     
     // MARK: - Create Location
     
-    // REVIEW: createLocation() is missing caption, tags, personalRating, isFavorite, and color fields
-    // that the web app supports at creation time. Users must edit the location post-create to add these.
-    
     /// Create a new location with photo using geocoded address data
     func createLocation(
         name: String,
@@ -61,24 +58,15 @@ final class LocationService {
             Log.debug("Creating location", logger: Log.locations)
             #endif
 
-            let productionDateString = productionDate.map(ProductionDate.canonical)
-            
             // Step 1: Create location with full address data
-            let createRequest = CreateLocationRequest(
-                placeId: geocodedAddress.placeId,
+            let createRequest = Self.makeCreateRequest(
                 name: name,
-                address: geocodedAddress.formattedAddress,
+                type: type,
                 latitude: latitude,
                 longitude: longitude,
-                type: type,  // Keep original case (uppercase) to match web app
-                notes: nil,
-                rating: nil,
-                productionDate: productionDateString,
+                geocodedAddress: geocodedAddress,
                 details: details,
-                street: geocodedAddress.fullStreet,
-                city: geocodedAddress.city,
-                state: geocodedAddress.state,
-                zipcode: geocodedAddress.zipcode
+                productionDate: productionDate
             )
             
             let response: CreateLocationResponse = try await apiClient.post(
@@ -114,7 +102,7 @@ final class LocationService {
                 Log.photos.error("Location created but photo upload failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
                 // Continue anyway - location exists
             }
-            
+
             isLoading = false
             return location
             
@@ -127,6 +115,34 @@ final class LocationService {
         }
     }
     
+    static func makeCreateRequest(
+        name: String,
+        type: String,
+        latitude: Double,
+        longitude: Double,
+        geocodedAddress: GeocodedAddress,
+        details: String?,
+        productionDate: Date?
+    ) -> CreateLocationRequest {
+        CreateLocationRequest(
+            placeId: geocodedAddress.placeId,
+            name: name,
+            address: geocodedAddress.formattedAddress,
+            latitude: latitude,
+            longitude: longitude,
+            type: type,
+            notes: nil,
+            rating: nil,
+            productionDate: productionDate.map(ProductionDate.canonical),
+            details: details,
+            street: geocodedAddress.street,
+            city: geocodedAddress.city,
+            state: geocodedAddress.state,
+            zipcode: geocodedAddress.zipcode,
+            number: geocodedAddress.streetNumber
+        )
+    }
+
     // MARK: - Fetch Locations
     
     /// Fetch a single location by UserSave ID

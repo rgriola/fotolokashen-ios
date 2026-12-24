@@ -176,7 +176,12 @@ final class LocationDetailViewModel {
         }
     }
     var isLoadingDetails = true
-    private(set) var hasVerifiedSavedLocationAccess = false
+    private var isSavedLocationAccessVerified = false
+    private var verifiedUncertainEditRevision: UInt64?
+    var hasVerifiedSavedLocationAccess: Bool {
+        isSavedLocationAccessVerified && hasCurrentSession
+            && verifiedUncertainEditRevision == repository.uncertainEditRevision(for: storedLocation)
+    }
     // MainActor-only generations reject stale responses and superseded edit reloads.
     @ObservationIgnored private var detailRequestGeneration: UInt64 = 0
     @ObservationIgnored private var appliedEditGeneration: UInt64 = 0
@@ -191,6 +196,8 @@ final class LocationDetailViewModel {
         fileprivate let locationID: Int
         fileprivate let userSaveID: Int
         fileprivate let visibilitySnapshot: LocationRepository.VisibilitySnapshot
+        fileprivate let uncertainEditRevision: UInt64?
+        fileprivate let uncertainEditReadRevision: UInt64?
     }
 
     /// Keep the displayed value in sync with the current location's confirmation.
@@ -201,6 +208,7 @@ final class LocationDetailViewModel {
     let mode: Mode
     private let repository: LocationRepository
     private let photoDataSource: any LocationDetailPhotoDataSource
+    private let saveDetailsLoader: @Sendable (Int) async throws -> UserSaveDetailResponse
     private var hasCurrentSession: Bool {
         mode.isReadOnly || repository.isCurrentVisibilitySnapshot(storedVisibilitySnapshot)
     }
@@ -211,7 +219,10 @@ final class LocationDetailViewModel {
         location: Location,
         mode: Mode,
         repository: LocationRepository? = nil,
-        photoDataSource: (any LocationDetailPhotoDataSource)? = nil
+        photoDataSource: (any LocationDetailPhotoDataSource)? = nil,
+        saveDetailsLoader: @escaping @Sendable (Int) async throws -> UserSaveDetailResponse = { saveID in
+            try await APIClient.shared.get("/api/locations/\(saveID)")
+        }
     ) {
         let repository = repository ?? LocationRepository.shared
         var initial = location
@@ -224,6 +235,7 @@ final class LocationDetailViewModel {
         self.mode = mode
         self.repository = repository
         self.photoDataSource = photoDataSource ?? APIClientLocationDetailPhotoDataSource()
+        self.saveDetailsLoader = saveDetailsLoader
     }
 
     // MARK: - Photo Loading
@@ -452,7 +464,16 @@ final class LocationDetailViewModel {
     /// creator info shown next to the "Added" date in the header.
     func loadUserSaveDetails() async {
         let recoveringEdit = requiresEditRefresh
+            || verifiedUncertainEditRevision != repository.uncertainEditRevision(for: currentLocation)
         let generation = appliedEditGeneration
+        if recoveringEdit, hasCurrentSession {
+            photoLoadGeneration &+= 1
+            photos = []
+            isLoadingPhotos = true
+            var location = currentLocation
+            location.photos = nil
+            currentLocation = location
+        }
         await loadUserSaveDetails(forEditGeneration: nil)
         if recoveringEdit, !requiresEditRefresh, hasVerifiedSavedLocationAccess {
             await loadPhotos(forEditGeneration: generation)
@@ -462,7 +483,7 @@ final class LocationDetailViewModel {
     func invalidateSavedLocationAccess() {
         guard !mode.isReadOnly else { return }
         detailRequestGeneration &+= 1
-        hasVerifiedSavedLocationAccess = false
+        isSavedLocationAccessVerified = false
         userSaveDetails = nil
         isLoadingDetails = false
     }
@@ -471,8 +492,9 @@ final class LocationDetailViewModel {
         if let expected, appliedEditGeneration != expected { return }
         guard let request = beginUserSaveDetailsRequest() else { return }
         do {
+            let saveDetailsLoader = saveDetailsLoader
             let response: UserSaveDetailResponse = try await withTimeout(seconds: 10) {
-                try await APIClient.shared.get("/api/locations/\(request.userSaveID)")
+                try await saveDetailsLoader(request.userSaveID)
             }
             guard !Task.isCancelled else { return }
             completeUserSaveDetails(response.userSave, for: request)
@@ -492,13 +514,13 @@ final class LocationDetailViewModel {
     func beginUserSaveDetailsRequest() -> UserSaveDetailsRequest? {
         detailRequestGeneration &+= 1
         guard !mode.isReadOnly, hasCurrentSession else {
-            hasVerifiedSavedLocationAccess = false
+            isSavedLocationAccessVerified = false
             userSaveDetails = nil
             isLoadingDetails = false
             return nil
         }
         guard let userSaveId = currentLocation.userSaveId else {
-            hasVerifiedSavedLocationAccess = false
+            isSavedLocationAccessVerified = false
             userSaveDetails = nil
             isLoadingDetails = false
             return nil
@@ -508,7 +530,9 @@ final class LocationDetailViewModel {
             generation: detailRequestGeneration,
             locationID: currentLocation.id,
             userSaveID: userSaveId,
-            visibilitySnapshot: repository.visibilitySnapshot()
+            visibilitySnapshot: repository.visibilitySnapshot(),
+            uncertainEditRevision: repository.uncertainEditRevision(for: currentLocation),
+            uncertainEditReadRevision: repository.beginUncertainEditRead(for: currentLocation)
         )
     }
 
@@ -523,7 +547,13 @@ final class LocationDetailViewModel {
               currentLocation.userSaveId == request.userSaveID else { return false }
         defer { isLoadingDetails = false }
         guard repository.isCurrentVisibilitySnapshot(request.visibilitySnapshot) else {
-            hasVerifiedSavedLocationAccess = false
+            isSavedLocationAccessVerified = false
+            userSaveDetails = nil
+            return false
+        }
+        guard repository.uncertainEditRevision(for: currentLocation) == request.uncertainEditRevision,
+              repository.isCurrentUncertainEditRead(request.uncertainEditReadRevision, for: currentLocation) else {
+            isSavedLocationAccessVerified = false
             userSaveDetails = nil
             return false
         }
@@ -533,7 +563,7 @@ final class LocationDetailViewModel {
                 && details.locationId == request.locationID
                 && details.location.id == request.locationID ? details : nil
         }
-        hasVerifiedSavedLocationAccess = validDetails != nil
+        isSavedLocationAccessVerified = validDetails != nil
         let visibility = repository.applyDetailVisibility(
             validDetails?.visibility,
             version: validDetails?.visibilityVersion,
@@ -541,12 +571,14 @@ final class LocationDetailViewModel {
             since: request.visibilitySnapshot
         )
         var location = currentLocation
-        if requiresEditRefresh, let validDetails {
+        if let validDetails,
+           requiresEditRefresh || verifiedUncertainEditRevision != request.uncertainEditRevision {
             location = repository.applyLocationUpdate(
                 validDetails.unwrappedLocation, for: location, since: request.visibilitySnapshot
             )
             requiresEditRefresh = false
         }
+        if validDetails != nil { verifiedUncertainEditRevision = request.uncertainEditRevision }
         location.visibility = visibility
         location.visibilityVersion = repository.effectiveVisibilityVersion(for: validDetails?.unwrappedLocation ?? location)
         currentLocation = location
@@ -565,8 +597,16 @@ extension LocationDetailViewModel {
         detailRequestGeneration &+= 1
         appliedEditGeneration &+= 1
         photoLoadGeneration &+= 1
+        guard hasCurrentSession else {
+            isSavedLocationAccessVerified = false
+            userSaveDetails = nil
+            isLoadingDetails = false
+            isLoadingPhotos = false
+            return appliedEditGeneration
+        }
+        repository.markUncertainEdit(for: currentLocation)
         requiresEditRefresh = true
-        hasVerifiedSavedLocationAccess = false
+        isSavedLocationAccessVerified = false
         userSaveDetails = nil
         isLoadingDetails = true
         var location = currentLocation

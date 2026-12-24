@@ -311,9 +311,11 @@ nonisolated final class LocationRequestEncodingTests: XCTestCase {
         original.isFavorite = true
         original.caption = "Existing"
         original.personalRating = 4
+        original.savedAt = "2026-02-01T10:00:00Z"
         let updated = Location(
             id: 1, name: "Updated", address: "Street", latitude: 1, longitude: 2,
-            type: "BROLL", createdAt: "2026-01-01T00:00:00Z", photosCount: nil, thumbnailUrl: nil
+            type: "BROLL", createdAt: "2026-01-01T00:00:00Z", photosCount: nil, thumbnailUrl: nil,
+            lastModifiedAt: "2026-03-01T12:00:00Z"
         )
         let repository = LocationRepository()
         let result = repository.applyLocationUpdate(updated, for: original, since: repository.visibilitySnapshot())
@@ -322,6 +324,8 @@ nonisolated final class LocationRequestEncodingTests: XCTestCase {
         XCTAssertEqual(result.isFavorite, true)
         XCTAssertEqual(result.caption, "Existing")
         XCTAssertEqual(result.personalRating, 4)
+        XCTAssertEqual(result.savedAt, "2026-02-01T10:00:00Z")
+        XCTAssertEqual(result.lastModifiedAt, "2026-03-01T12:00:00Z")
     }
 
     func testUpdateRequestEncodesEachCanonicalVisibility() throws {
