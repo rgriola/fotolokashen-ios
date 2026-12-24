@@ -49,7 +49,9 @@ struct EditLocationView: View {
         case .patchConfirmed:
             "Location changes were saved, but photo deletion or the current photo state could not be fully confirmed. Do not retry this draft. Close the editor, refresh the location, and check its photos before making further changes."
         case .patchUnconfirmed, nil:
-            "The location update could not be confirmed after photo deletion was attempted. Do not retry this draft. Close the editor, refresh the location, and check its changes and photos before making further changes."
+            saveIncludedPhotoDeletions
+                ? "The location update could not be confirmed after photo deletion was attempted. Do not retry this draft. Close the editor, refresh the location, and check its changes and photos before making further changes."
+                : "The location update could not be confirmed. Do not retry this draft. Close the editor, refresh the location, and check its changes before making further edits."
         }
     }
 
@@ -132,6 +134,9 @@ struct EditLocationView: View {
             .alert(partialSaveAlertTitle, isPresented: $showingPartialSave) {
                 Button("Close Editor") { dismiss() }
             } message: {
+                if let error = viewModel.errorMessage {
+                    Text(error)
+                }
                 Text(partialSaveAlertMessage)
             }
             .alert("Visibility Not Confirmed", isPresented: $showingVisibilityNotConfirmed) {
