@@ -569,6 +569,120 @@ final class LocationViewModelTests: XCTestCase {
     }
 }
 
+final class EditLocationWebMetadataTests: XCTestCase {
+    @MainActor
+    private func makeLocation() -> Location {
+        Location(
+            id: 1,
+            name: "Test Spot",
+            address: "123 Main St",
+            latitude: 40.7,
+            longitude: -74.0,
+            type: "BROLL",
+            createdAt: "2026-01-01T00:00:00Z",
+            photosCount: 0,
+            thumbnailUrl: nil
+        )
+    }
+
+    private func decodeLocation(_ json: String) throws -> Location {
+        try JSONDecoder().decode(Location.self, from: Data(json.utf8))
+    }
+
+    @MainActor
+    func testEditWebMetadataOmitsUnchangedAndEncodesClearsFalseAndZero() throws {
+        let location = try decodeLocation("""
+        {
+          "id": 1, "name": "Test Spot", "type": "BROLL",
+          "lat": 40.7, "lng": -74.0, "createdAt": "2026-01-01T00:00:00Z",
+          "operatingHours": "9 AM–5 PM", "contactPerson": "Alex",
+          "contactPhone": "555-0100", "permitRequired": true,
+          "permitCost": 25, "restrictions": "No overnight parking"
+        }
+        """)
+        let vm = EditLocationViewModel(location: location)
+
+        XCTAssertFalse(vm.hasChanges)
+        let untouched = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(vm.makeUpdateRequest())) as? [String: Any]
+        )
+        let metadataKeys = [
+            "operatingHours", "contactPerson", "contactPhone",
+            "permitRequired", "permitCost", "restrictions"
+        ]
+        for key in metadataKeys {
+            XCTAssertNil(untouched[key], "Unchanged \(key) must be omitted")
+        }
+
+        vm.operatingHours = ""
+        vm.contactPhone = "555-0199"
+        vm.permitRequired = false
+        vm.permitCostText = "0"
+        vm.restrictions = ""
+        XCTAssertTrue(vm.hasChanges)
+        XCTAssertTrue(vm.canSave)
+
+        let changed = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(vm.makeUpdateRequest())) as? [String: Any]
+        )
+        XCTAssertTrue(changed["operatingHours"] is NSNull)
+        XCTAssertNil(changed["contactPerson"], "Unchanged fields stay omitted")
+        XCTAssertEqual(changed["contactPhone"] as? String, "555-0199")
+        XCTAssertEqual(changed["permitRequired"] as? Bool, false)
+        XCTAssertEqual(changed["permitCost"] as? Double, 0)
+        XCTAssertTrue(changed["restrictions"] is NSNull)
+
+        vm.permitCostText = ""
+        let clearedCost = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(vm.makeUpdateRequest())) as? [String: Any]
+        )
+        XCTAssertTrue(clearedCost["permitCost"] is NSNull)
+    }
+
+    @MainActor
+    func testPermitCostValidationAndUnavailableAssessmentOmission() {
+        let vm = EditLocationViewModel(location: makeLocation())
+        vm.permitCostText = "-1"
+        XCTAssertFalse(vm.permitCostIsValid)
+        XCTAssertFalse(vm.canSave)
+
+        vm.permitCostText = "not a number"
+        XCTAssertFalse(vm.permitCostIsValid)
+        XCTAssertFalse(vm.canSave)
+
+        vm.permitCostText = ""
+        vm.locationName = "Changed"
+        vm.assessmentLighting = "Do not send without confirmed access"
+        XCTAssertTrue(vm.canSave)
+        XCTAssertNil(vm.makeUpdateRequest().siteAssessment)
+    }
+
+    @MainActor
+    func testUnchangedOverLimitWebMetadataSurvivesUnrelatedEdit() throws {
+        let location = try decodeLocation("""
+        {
+          "id": 1, "name": "Test Spot", "type": "BROLL",
+          "lat": 40.7, "lng": -74.0, "createdAt": "2026-01-01T00:00:00Z",
+          "operatingHours": "\(String(repeating: "h", count: 501))",
+          "contactPerson": "\(String(repeating: "c", count: 101))",
+          "restrictions": "\(String(repeating: "r", count: 2_001))"
+        }
+        """)
+        let vm = EditLocationViewModel(location: location)
+        vm.locationName = "Updated name"
+
+        XCTAssertTrue(vm.canSave)
+        let request = try XCTUnwrap(vm.beginSave()?.request)
+        XCTAssertNil(request.operatingHours)
+        XCTAssertNil(request.contactPerson)
+        XCTAssertNil(request.restrictions)
+
+        let changedHours = EditLocationViewModel(location: location)
+        changedHours.operatingHours += "x"
+        XCTAssertFalse(changedHours.canSave, "Changing an over-limit legacy value is invalid")
+    }
+}
+
 private struct LimitedTextValidationCase {
     let field: ReferenceWritableKeyPath<EditLocationViewModel, String>
     let limit: Int

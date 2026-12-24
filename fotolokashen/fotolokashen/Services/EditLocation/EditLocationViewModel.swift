@@ -78,6 +78,27 @@ final class EditLocationViewModel {
     var entryPoint: String = ""
     var parking: String = ""
     var access: String = ""
+    var operatingHours: String = ""
+    var contactPerson: String = ""
+    var contactPhone: String = ""
+    var permitRequired: Bool?
+    var permitCostText: String = ""
+    var restrictions: String = ""
+    var assessmentLighting = ""
+    var assessmentPower = ""
+    var assessmentFacilities = ""
+    var assessmentCamera = ""
+    var assessmentLodging = ""
+    private(set) var siteAssessmentAvailability: SiteAssessmentAvailabilityState = .loading
+    private(set) var hasAuthorizedSavedFields = false
+    @ObservationIgnored private var originalAssessment: SiteAssessment?
+    @ObservationIgnored private var originalEntryPoint: String?
+    @ObservationIgnored private var originalParking: String?
+    @ObservationIgnored private var originalAccess: String?
+    @ObservationIgnored private var originalOperatingHours: String?
+    @ObservationIgnored private var originalContactPerson: String?
+    @ObservationIgnored private var originalContactPhone: String?
+    @ObservationIgnored private var originalRestrictions: String?
     var indoorOutdoor: String = ""
     var isPermanent: Bool = false
 
@@ -146,7 +167,6 @@ final class EditLocationViewModel {
     static let textLimit200 = 200
     static let textLimit500 = 500
     static let textLimit2000 = 2000
-    // API metadata fields not currently editable in this form:
     static let operatingHoursLimit = textLimit500
     static let restrictionsLimit = textLimit2000
     static let contactPersonLimit = 100
@@ -167,6 +187,10 @@ final class EditLocationViewModel {
         case entryPoint
         case parking
         case access
+        case operatingHours
+        case contactPerson
+        case contactPhone
+        case restrictions
         case details
     }
 
@@ -198,42 +222,6 @@ final class EditLocationViewModel {
     var canEdit: Bool {
         !isSaving && !hasCompletedSave && !savePartiallyCompleted
             && !requiresFreshVisibilitySelection && activeSaveID == nil
-    }
-
-    var hasChanges: Bool {
-        let originalDay = location.productionDate.map(ProductionDate.canonical)
-        let selectedDay = hasProductionDate ? ProductionDate.canonical(productionDate) : nil
-        return locationName != location.name
-            || locationType != (location.type ?? "OTHER")
-            || selectedDay != originalDay
-            || productionNotes != (location.productionNotes ?? "")
-            || entryPoint != (location.entryPoint ?? "")
-            || parking != (location.parking ?? "")
-            || access != (location.access ?? "")
-            || indoorOutdoor != (location.indoorOutdoor ?? "")
-            || isPermanent != (location.isPermanent ?? false)
-            || details != (location.details ?? "")
-            || !tagsAreUnchanged
-            || isFavorite != (location.isFavorite ?? false)
-            || color != (location.color ?? "")
-            || visibilityWasEdited
-            || !photosToDelete.isEmpty
-    }
-
-    var canSave: Bool {
-        guard canEdit, !locationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return false
-        }
-        guard hasChanges else { return false }
-        guard LimitedTextField.allCases.allSatisfy({ validationMessage(for: $0) == nil }) else { return false }
-        let tags = parsedTags
-        guard !tagsAreUnchanged else { return true }
-        return tags.count <= Self.tagCountLimit
-            && Set(tags).count == tags.count
-            && tags.allSatisfy { tag in
-                tag.utf16.count <= Self.tagLengthLimit
-                    && Self.hasValidTagCharacters(tag)
-            }
     }
 
     private static func hasValidTagCharacters(_ tag: String) -> Bool {
@@ -342,6 +330,10 @@ final class EditLocationViewModel {
         case .entryPoint: entryPoint
         case .parking: parking
         case .access: access
+        case .operatingHours: operatingHours
+        case .contactPerson: contactPerson
+        case .contactPhone: contactPhone
+        case .restrictions: restrictions
         case .details: details
         }
     }
@@ -350,9 +342,13 @@ final class EditLocationViewModel {
         switch field {
         case .name: location.name
         case .productionNotes: location.productionNotes
-        case .entryPoint: location.entryPoint
-        case .parking: location.parking
-        case .access: location.access
+        case .entryPoint: originalEntryPoint
+        case .parking: originalParking
+        case .access: originalAccess
+        case .operatingHours: originalOperatingHours
+        case .contactPerson: originalContactPerson
+        case .contactPhone: originalContactPhone
+        case .restrictions: originalRestrictions
         case .details: location.details
         }
     }
@@ -360,7 +356,10 @@ final class EditLocationViewModel {
     private func limit(for field: LimitedTextField) -> Int {
         switch field {
         case .name: Self.nameLimit
-        case .productionNotes, .details: Self.textLimit2000
+        case .productionNotes, .restrictions, .details: Self.textLimit2000
+        case .operatingHours: Self.operatingHoursLimit
+        case .contactPerson: Self.contactPersonLimit
+        case .contactPhone: Self.contactPhoneLimit
         case .entryPoint, .parking, .access: Self.textLimit200
         }
     }
@@ -372,6 +371,10 @@ final class EditLocationViewModel {
         case .entryPoint: "Entry point"
         case .parking: "Parking"
         case .access: "Access"
+        case .operatingHours: "Operating hours"
+        case .contactPerson: "Contact person"
+        case .contactPhone: "Contact phone"
+        case .restrictions: "Restrictions"
         case .details: "Details"
         }
     }
@@ -397,9 +400,7 @@ final class EditLocationViewModel {
         locationType = location.type ?? "OTHER"
         details = location.details ?? ""   // Populate from the `details` field (iOS Create form)
         productionNotes = location.productionNotes ?? ""
-        entryPoint = location.entryPoint ?? ""
-        parking = location.parking ?? ""
-        access = location.access ?? ""
+        populateWebMetadata()
         indoorOutdoor = location.indoorOutdoor ?? ""
         isPermanent = location.isPermanent ?? false
         isFavorite = location.isFavorite ?? false
@@ -413,24 +414,6 @@ final class EditLocationViewModel {
             productionDate = date
         } else {
             hasProductionDate = false
-        }
-    }
-
-    // MARK: - Photos
-
-    /// Load photos for this location.
-    func loadPhotos() async {
-        do {
-            let response: PhotosResponse = try await APIClient.shared.get(
-                "/api/locations/\(location.id)/photos"
-            )
-            self.photos = response.photos
-            self.isLoadingPhotos = false
-        } catch {
-            #if DEBUG
-            dlog("EditLocationViewModel", "Failed to load photos")
-            #endif
-            self.isLoadingPhotos = false
         }
     }
 
@@ -621,6 +604,179 @@ final class EditLocationViewModel {
 }
 
 extension EditLocationViewModel {
+    /// Load photos for this location.
+    func loadPhotos() async {
+        do {
+            let response: PhotosResponse = try await APIClient.shared.get(
+                "/api/locations/\(location.id)/photos"
+            )
+            self.photos = response.photos
+            self.isLoadingPhotos = false
+        } catch {
+            #if DEBUG
+            dlog("EditLocationViewModel", "Failed to load photos")
+            #endif
+            self.isLoadingPhotos = false
+        }
+    }
+
+    var parsedPermitCost: Double? {
+        let value = permitCostText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, let cost = Double(value), cost.isFinite, cost >= 0 else { return nil }
+        return cost
+    }
+
+    var permitCostIsValid: Bool {
+        let value = permitCostText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty || parsedPermitCost != nil
+    }
+
+    var isSiteAssessmentAvailable: Bool {
+        siteAssessmentAvailability == .available
+    }
+
+    var hasChanges: Bool {
+        let originalDay = location.productionDate.map(ProductionDate.canonical)
+        let selectedDay = hasProductionDate ? ProductionDate.canonical(productionDate) : nil
+        return locationName != location.name
+            || locationType != (location.type ?? "OTHER")
+            || selectedDay != originalDay
+            || productionNotes != (location.productionNotes ?? "")
+            || webMetadataHasChanges
+            || indoorOutdoor != (location.indoorOutdoor ?? "")
+            || isPermanent != (location.isPermanent ?? false)
+            || details != (location.details ?? "")
+            || !tagsAreUnchanged
+            || isFavorite != (location.isFavorite ?? false)
+            || color != (location.color ?? "")
+            || visibilityWasEdited
+            || !photosToDelete.isEmpty
+    }
+
+    var canSave: Bool {
+        guard canEdit, !locationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        guard hasChanges else { return false }
+        guard LimitedTextField.allCases.allSatisfy({ validationMessage(for: $0) == nil }) else { return false }
+        guard webMetadataIsValid else { return false }
+        let tags = parsedTags
+        guard !tagsAreUnchanged else { return true }
+        return tags.count <= Self.tagCountLimit
+            && Set(tags).count == tags.count
+            && tags.allSatisfy { tag in
+                tag.utf16.count <= Self.tagLengthLimit
+                    && Self.hasValidTagCharacters(tag)
+            }
+    }
+
+    /// Assessment writes require both the global feature gate and a fresh,
+    /// per-location owner authorization response.
+    func loadSiteAssessmentAccess() async {
+        siteAssessmentAvailability = .loading
+        hasAuthorizedSavedFields = false
+        do {
+            let service = LocationService.shared
+            let accessResult = try await service.fetchSiteAssessmentAccess(
+                locationID: location.id,
+                source: .saved
+            )
+            guard case .saved(let snapshot) = accessResult else {
+                siteAssessmentAvailability = .unavailable
+                return
+            }
+            hasAuthorizedSavedFields = true
+            let assessment = snapshot.siteAssessment
+            originalAssessment = assessment
+            originalEntryPoint = snapshot.entryPoint
+            originalParking = snapshot.parking
+            originalAccess = snapshot.access
+            originalOperatingHours = snapshot.operatingHours
+            originalContactPerson = snapshot.contactPerson
+            originalContactPhone = snapshot.contactPhone
+            entryPoint = snapshot.entryPoint ?? ""
+            parking = snapshot.parking ?? ""
+            access = snapshot.access ?? ""
+            operatingHours = snapshot.operatingHours ?? ""
+            contactPerson = snapshot.contactPerson ?? ""
+            contactPhone = snapshot.contactPhone ?? ""
+            assessmentLighting = assessment?.lighting ?? ""
+            assessmentPower = assessment?.power ?? ""
+            assessmentFacilities = assessment?.facilities ?? ""
+            assessmentCamera = assessment?.camera ?? ""
+            assessmentLodging = assessment?.lodging ?? ""
+            do {
+                let isEnabled = try await service.fetchSiteAssessmentAvailability()
+                siteAssessmentAvailability = isEnabled ? .available : .unavailable
+            } catch {
+                siteAssessmentAvailability = .failed(error.localizedDescription)
+            }
+        } catch is CancellationError {
+            siteAssessmentAvailability = .unavailable
+        } catch {
+            siteAssessmentAvailability = .failed(error.localizedDescription)
+        }
+    }
+
+    private var webMetadataHasChanges: Bool {
+        entryPoint != (originalEntryPoint ?? "")
+            || parking != (originalParking ?? "")
+            || access != (originalAccess ?? "")
+            || operatingHours != (originalOperatingHours ?? "")
+            || contactPerson != (originalContactPerson ?? "")
+            || contactPhone != (originalContactPhone ?? "")
+            || permitRequired != location.permitRequired
+            || (permitCostText.isEmpty ? nil : parsedPermitCost) != location.permitCost
+            || (!permitCostIsValid && !permitCostText.isEmpty)
+            || restrictions != (originalRestrictions ?? "")
+            || assessmentHasChanges
+    }
+
+    private var webMetadataIsValid: Bool {
+        permitCostIsValid
+            && !assessmentFieldIsInvalid(assessmentLighting, original: originalAssessment?.lighting)
+            && !assessmentFieldIsInvalid(assessmentPower, original: originalAssessment?.power)
+            && !assessmentFieldIsInvalid(assessmentFacilities, original: originalAssessment?.facilities)
+            && !assessmentFieldIsInvalid(assessmentCamera, original: originalAssessment?.camera)
+            && !assessmentFieldIsInvalid(assessmentLodging, original: originalAssessment?.lodging)
+    }
+
+    private var assessmentHasChanges: Bool {
+        guard isSiteAssessmentAvailable else { return false }
+        return assessmentLighting != (originalAssessment?.lighting ?? "")
+            || assessmentPower != (originalAssessment?.power ?? "")
+            || assessmentFacilities != (originalAssessment?.facilities ?? "")
+            || assessmentCamera != (originalAssessment?.camera ?? "")
+            || assessmentLodging != (originalAssessment?.lodging ?? "")
+    }
+
+    private func assessmentFieldIsInvalid(_ value: String, original: String?) -> Bool {
+        isSiteAssessmentAvailable
+            && value != (original ?? "")
+            && value.utf16.count > Self.textLimit2000
+    }
+
+    private func populateWebMetadata() {
+        entryPoint = location.entryPoint ?? ""
+        parking = location.parking ?? ""
+        access = location.access ?? ""
+        operatingHours = location.operatingHours ?? ""
+        contactPerson = location.contactPerson ?? ""
+        contactPhone = location.contactPhone ?? ""
+        permitRequired = location.permitRequired
+        permitCostText = location.permitCost.map { String($0) } ?? ""
+        restrictions = location.restrictions ?? ""
+        originalEntryPoint = location.entryPoint
+        originalParking = location.parking
+        originalAccess = location.access
+        originalOperatingHours = location.operatingHours
+        originalContactPerson = location.contactPerson
+        originalContactPhone = location.contactPhone
+        originalRestrictions = location.restrictions
+    }
+}
+
+extension EditLocationViewModel {
     /// Build a PATCH body without changing an untouched visibility or production day.
     func makeUpdateRequest() -> UpdateLocationRequest {
         let originalDay = location.productionDate.map(ProductionDate.canonical)
@@ -647,15 +803,32 @@ extension EditLocationViewModel {
             keyPath: \.productionNotes, to: &request
         )
         Self.applyNullableText(
-            entryPoint, original: location.entryPoint, field: .entryPoint,
+            entryPoint, original: originalEntryPoint, field: .entryPoint,
             keyPath: \.entryPoint, to: &request
         )
         Self.applyNullableText(
-            parking, original: location.parking, field: .parking,
+            parking, original: originalParking, field: .parking,
             keyPath: \.parking, to: &request
         )
         Self.applyNullableText(
-            access, original: location.access, field: .access,
+            operatingHours, original: originalOperatingHours, field: .operatingHours,
+            keyPath: \.operatingHours, to: &request
+        )
+        Self.applyNullableText(
+            contactPerson, original: originalContactPerson, field: .contactPerson,
+            keyPath: \.contactPerson, to: &request
+        )
+        Self.applyNullableText(
+            contactPhone, original: originalContactPhone, field: .contactPhone,
+            keyPath: \.contactPhone, to: &request
+        )
+        Self.applyNullableText(
+            restrictions, original: originalRestrictions, field: .restrictions,
+            keyPath: \.restrictions, to: &request
+        )
+        request.siteAssessment = changedSiteAssessment()
+        Self.applyNullableText(
+            access, original: originalAccess, field: .access,
             keyPath: \.access, to: &request
         )
         Self.applyNullableText(
@@ -669,7 +842,65 @@ extension EditLocationViewModel {
         if originalDay != nil && selectedDay == nil {
             request.clearProductionDate()
         }
+        if permitRequired != location.permitRequired {
+            request.permitRequired = permitRequired
+        }
+        let selectedPermitCost = permitCostText.isEmpty ? nil : parsedPermitCost
+        if selectedPermitCost != location.permitCost {
+            if selectedPermitCost == nil {
+                if location.permitCost != nil { request.clearPermitCost() }
+            } else {
+                request.permitCost = selectedPermitCost
+            }
+        }
         return request
+    }
+
+    /// PATCH only changed assessment leaves. Shared logistics fields are sent
+    /// through their top-level keys, allowing the server to synchronize them
+    /// without conflicting duplicate values in the nested assessment.
+    private func changedSiteAssessment() -> SiteAssessment? {
+        guard isSiteAssessmentAvailable else { return nil }
+        var delta = SiteAssessment()
+        var changed = false
+        applyAssessmentText(
+            assessmentLighting, original: originalAssessment?.lighting, keyPath: \.lighting,
+            clear: { $0.clearLighting() }, to: &delta, changed: &changed
+        )
+        applyAssessmentText(
+            assessmentPower, original: originalAssessment?.power, keyPath: \.power,
+            clear: { $0.clearPower() }, to: &delta, changed: &changed
+        )
+        applyAssessmentText(
+            assessmentFacilities, original: originalAssessment?.facilities, keyPath: \.facilities,
+            clear: { $0.clearFacilities() }, to: &delta, changed: &changed
+        )
+        applyAssessmentText(
+            assessmentCamera, original: originalAssessment?.camera, keyPath: \.camera,
+            clear: { $0.clearCamera() }, to: &delta, changed: &changed
+        )
+        applyAssessmentText(
+            assessmentLodging, original: originalAssessment?.lodging, keyPath: \.lodging,
+            clear: { $0.clearLodging() }, to: &delta, changed: &changed
+        )
+        return changed ? delta : nil
+    }
+
+    private func applyAssessmentText(
+        _ value: String,
+        original: String?,
+        keyPath: WritableKeyPath<SiteAssessment, String?>,
+        clear: (inout SiteAssessment) -> Void,
+        to assessment: inout SiteAssessment,
+        changed: inout Bool
+    ) {
+        guard value != (original ?? "") else { return }
+        changed = true
+        if value.isEmpty {
+            if original != nil { clear(&assessment) }
+        } else {
+            assessment[keyPath: keyPath] = value
+        }
     }
 
     private static func applyNullableText(
