@@ -232,9 +232,9 @@ struct LocationListView: View {
         // Apply sorting
         switch sortOption {
         case .dateNewest:
-            locations.sort { ($0.location.createdDate ?? Date.distantPast) > ($1.location.createdDate ?? Date.distantPast) }
+            locations.sort { ($0.dateForSorting ?? Date.distantPast) > ($1.dateForSorting ?? Date.distantPast) }
         case .dateOldest:
-            locations.sort { ($0.location.createdDate ?? Date.distantPast) < ($1.location.createdDate ?? Date.distantPast) }
+            locations.sort { ($0.dateForSorting ?? Date.distantPast) < ($1.dateForSorting ?? Date.distantPast) }
         case .nameAZ:
             locations.sort { $0.location.name.localizedCaseInsensitiveCompare($1.location.name) == .orderedAscending }
         case .nameZA:

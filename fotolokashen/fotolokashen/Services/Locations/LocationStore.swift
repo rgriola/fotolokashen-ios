@@ -27,14 +27,15 @@ extension ReadOnlyLocationContext {
                 longitude: loc.lng,
                 type: loc.type ?? "OTHER",
                 placeId: loc.placeId ?? "",
-                createdAt: socialLocation.savedAt ?? "",
+                createdAt: "",
                 photosCount: loc.photos?.count ?? 0,
                 thumbnailUrl: nil,
                 userSaveId: nil,
                 city: loc.city,
                 state: loc.state,
                 caption: socialLocation.caption,
-                visibility: socialLocation.visibility
+                visibility: socialLocation.visibility,
+                savedAt: socialLocation.savedAt
             ),
             ownerUsername: ownerUsername,
             ownerDisplayName: ownerDisplayName,
