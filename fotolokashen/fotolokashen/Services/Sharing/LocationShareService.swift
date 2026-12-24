@@ -27,6 +27,27 @@ nonisolated struct LocationShareService: Sendable {
         return response.shares
     }
 
+    func management(locationID: Int) async throws -> LocationShareListing {
+        let response: LocationShareManagementResponse = try await client.get(
+            "/api/locations/\(locationID)/share",
+            authenticated: true
+        )
+        return LocationShareListing(
+            shares: response.shares,
+            visibilityPolicy: response.visibilityPolicy,
+            canCreateShare: response.canCreateShare,
+            shareBlockReason: response.shareBlockReason
+        )
+    }
+
+    func visibilityPolicy(locationID: Int) async throws -> LocationVisibilityPolicy {
+        let listing = try await management(locationID: locationID)
+        guard let policy = listing.visibilityPolicy else {
+            throw LocationShareServiceError.visibilityPolicyUnavailable
+        }
+        return policy
+    }
+
     func revoke(locationID: Int, shareID: Int) async throws {
         let response: RevokeLocationShareResponse = try await client.delete(
             "/api/locations/\(locationID)/share/\(shareID)",
@@ -38,11 +59,24 @@ nonisolated struct LocationShareService: Sendable {
     }
 
     func resolve(token: String) async throws -> PublicSharedLocation {
+        let share = try await resolve(token: token, authenticated: false)
+        guard share.view == .preview else {
+            throw LocationShareServiceError.invalidShareResponse
+        }
+        return share
+    }
+
+    func resolveForAuthenticatedViewer(token: String) async throws -> PublicSharedLocation {
+        try await resolve(token: token, authenticated: true)
+    }
+
+    private func resolve(token: String, authenticated: Bool) async throws -> PublicSharedLocation {
         guard ShareLinkURLValidator.isValidToken(token) else {
             throw LocationShareServiceError.invalidToken
         }
         let response: PublicLocationShareResponse = try await client.getTransient(
-            "/api/share/\(token)"
+            "/api/share/\(token)",
+            authenticated: authenticated
         )
         return response.share
     }
@@ -62,11 +96,65 @@ nonisolated struct ManagedLocationShare: Codable, Identifiable, Equatable, Senda
     var id: Int { shareId }
 }
 
+nonisolated struct LocationShareListing: Sendable {
+    let shares: [ManagedLocationShare]
+    var visibilityPolicy: LocationVisibilityPolicy?
+    var canCreateShare: Bool?
+    let shareBlockReason: LocationShareBlockReason?
+
+    init(
+        shares: [ManagedLocationShare],
+        visibilityPolicy: LocationVisibilityPolicy? = nil,
+        canCreateShare: Bool? = nil,
+        shareBlockReason: LocationShareBlockReason? = nil
+    ) {
+        self.shares = shares
+        self.visibilityPolicy = visibilityPolicy
+        self.canCreateShare = canCreateShare
+        self.shareBlockReason = shareBlockReason
+    }
+}
+
+nonisolated enum LocationVisibilityPolicy: String, Codable, Sendable {
+    case peopleIFollow = "people_i_follow"
+    case followers
+    case approvedFollowers = "approved_followers"
+
+    var followingAudienceTitle: String {
+        switch self {
+        case .peopleIFollow: return "People You Follow"
+        case .followers: return "Your Followers"
+        case .approvedFollowers: return "Your Approved Followers"
+        }
+    }
+
+    var followingAudienceDescription: String {
+        switch self {
+        case .peopleIFollow: return "You and people you follow can view this saved location."
+        case .followers: return "You and people who follow you can view this saved location."
+        case .approvedFollowers: return "You and people you approved to follow you can view this saved location."
+        }
+    }
+}
+
+nonisolated enum LocationShareBlockReason: String, Codable, Sendable {
+    case privateAccount = "private_account"
+    case privateLocation = "private_location"
+    case notCreator = "not_creator"
+    case unavailable
+}
+
 nonisolated struct PublicSharedLocation: Decodable, Equatable, Sendable {
+    nonisolated enum View: String, Decodable, Sendable {
+        case preview
+        case full
+    }
+
+    let view: View
     let name: String
     let address: String?
-    let lat: Double
-    let lng: Double
+    let lat: Double?
+    let lng: Double?
     let type: String?
     let photos: [PublicSharedPhoto]
     let expiresAt: String
@@ -86,23 +174,47 @@ nonisolated struct PublicSharedLocation: Decodable, Equatable, Sendable {
 
     // Deliberately separate from Location: public bearer access never decodes owner details.
     private enum CodingKeys: String, CodingKey {
-        case name, address, lat, lng, type, photos, expiresAt
+        case view, name, address, lat, lng, type, photos, expiresAt
         case details, caption, productionNotes, access, entryPoint, parking
         case bestTimeOfDay, indoorOutdoor, operatingHours, permitRequired, permitCost, restrictions, productionDate
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        view = try container.decode(View.self, forKey: .view)
         name = try container.decode(String.self, forKey: .name)
         address = try container.decodeIfPresent(String.self, forKey: .address)
+        photos = try container.decode([PublicSharedPhoto].self, forKey: .photos)
+        expiresAt = try container.decode(String.self, forKey: .expiresAt)
+        productionNotes = try container.decodeIfPresent(String.self, forKey: .productionNotes)
+        guard view == .full else {
+            guard photos.count <= 1, photos.allSatisfy(\.isPrimary) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .photos, in: container, debugDescription: "Invalid share preview photos"
+                )
+            }
+            lat = nil
+            lng = nil
+            type = nil
+            details = nil
+            caption = nil
+            access = nil
+            entryPoint = nil
+            parking = nil
+            bestTimeOfDay = nil
+            indoorOutdoor = nil
+            operatingHours = nil
+            permitRequired = nil
+            permitCost = nil
+            restrictions = nil
+            productionDate = nil
+            return
+        }
         lat = try container.decode(Double.self, forKey: .lat)
         lng = try container.decode(Double.self, forKey: .lng)
         type = try container.decodeIfPresent(String.self, forKey: .type)
-        photos = try container.decode([PublicSharedPhoto].self, forKey: .photos)
-        expiresAt = try container.decode(String.self, forKey: .expiresAt)
         details = try container.decodeIfPresent(String.self, forKey: .details)
         caption = try container.decodeIfPresent(String.self, forKey: .caption)
-        productionNotes = try container.decodeIfPresent(String.self, forKey: .productionNotes)
         access = try container.decodeIfPresent(String.self, forKey: .access)
         entryPoint = try container.decodeIfPresent(String.self, forKey: .entryPoint)
         parking = try container.decodeIfPresent(String.self, forKey: .parking)
@@ -133,6 +245,13 @@ private nonisolated struct LocationShareListResponse: Decodable, Sendable {
     let shares: [ManagedLocationShare]
 }
 
+private nonisolated struct LocationShareManagementResponse: Decodable, Sendable {
+    let shares: [ManagedLocationShare]
+    let visibilityPolicy: LocationVisibilityPolicy?
+    let canCreateShare: Bool?
+    let shareBlockReason: LocationShareBlockReason?
+}
+
 private nonisolated struct RevokeLocationShareResponse: Decodable, Sendable {
     let success: Bool
     let revokedAt: String
@@ -145,7 +264,9 @@ nonisolated struct PublicLocationShareResponse: Decodable, Sendable {
 enum LocationShareServiceError: Error {
     case invalidToken
     case invalidShareURL
+    case invalidShareResponse
     case revokeFailed
+    case visibilityPolicyUnavailable
 }
 
 nonisolated enum ShareLinkURLValidator {

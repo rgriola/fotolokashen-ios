@@ -420,7 +420,7 @@ nonisolated struct DetailPhoto: Codable, Identifiable {
                 url: photo.url,
                 thumbnailUrl: photo.thumbnailUrl,
                 sizes: photo.sizes,
-                caption: nil,
+                caption: photo.caption,
                 width: nil,
                 height: nil,
                 uploadedAt: nil,

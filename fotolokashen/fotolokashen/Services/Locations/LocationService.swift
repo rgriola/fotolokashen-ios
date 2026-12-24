@@ -4,6 +4,88 @@ import Observation
 import OSLog
 import UIKit
 
+private nonisolated struct SiteAssessmentAvailabilityResponse: Decodable {
+    let siteAssessmentEnabled: Bool
+}
+
+/// Social saver IDs are user IDs, not user-save IDs.
+nonisolated enum SiteAssessmentSource: Sendable {
+    case saved
+    case publicLocation(saverID: Int)
+    case friend(saverID: Int)
+}
+
+nonisolated enum SiteAssessmentAccessError: LocalizedError {
+    case invalidLocationID
+    case invalidSaverID
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidLocationID: "Invalid location identifier."
+        case .invalidSaverID: "Invalid location saver identifier."
+        }
+    }
+}
+
+/// A null assessment may be absent or redacted; it does not prove access.
+/// Snapshots are read projections, not change-only PATCH bodies.
+nonisolated struct SocialAssessmentSnapshot: Decodable, Sendable {
+    let siteAssessment: SiteAssessment?
+
+    private enum CodingKeys: String, CodingKey { case siteAssessment }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        siteAssessment = try container.decode(ValidatedSiteAssessment?.self, forKey: .siteAssessment)?.value
+    }
+}
+
+nonisolated struct SavedAssessmentSnapshot: Decodable, Sendable {
+    let siteAssessment: SiteAssessment?
+    let contactPerson: String?
+    let contactPhone: String?
+    let entryPoint: String?
+    let parking: String?
+    let access: String?
+    let operatingHours: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case siteAssessment, contactPerson, contactPhone, entryPoint, parking, access, operatingHours
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        siteAssessment = try container.decode(ValidatedSiteAssessment?.self, forKey: .siteAssessment)?.value
+        contactPerson = try container.decode(String?.self, forKey: .contactPerson)
+        contactPhone = try container.decode(String?.self, forKey: .contactPhone)
+        entryPoint = try container.decode(String?.self, forKey: .entryPoint)
+        parking = try container.decode(String?.self, forKey: .parking)
+        access = try container.decode(String?.self, forKey: .access)
+        operatingHours = try container.decode(String?.self, forKey: .operatingHours)
+    }
+}
+
+nonisolated enum SiteAssessmentAccessSnapshot: Sendable {
+    case saved(SavedAssessmentSnapshot)
+    case social(SocialAssessmentSnapshot)
+}
+
+private nonisolated struct ValidatedSiteAssessment: Decodable {
+    let value: SiteAssessment
+
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case lighting, power, facilities, camera, parking, lodging, access, entryPoint, operatingHours
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        for key in CodingKeys.allCases {
+            _ = try container.decode(String?.self, forKey: key)
+        }
+        value = try SiteAssessment(from: decoder)
+    }
+}
+
 /// Service for managing locations (CRUD operations)
 @Observable
 @MainActor
@@ -19,10 +101,14 @@ final class LocationService {
     
     // MARK: - Properties
     
-    private let apiClient = APIClient.shared
+    private let apiClient: APIClient
     private let photoUploadService = PhotoUploadService()
     private let config = ConfigLoader.shared
     private let geocodingService = GeocodingService.shared
+
+    init(apiClient: APIClient = .shared) {
+        self.apiClient = apiClient
+    }
     
     // MARK: - Geocoding (delegates to GeocodingService)
     
@@ -38,9 +124,6 @@ final class LocationService {
     
     // MARK: - Create Location
     
-    // REVIEW: createLocation() is missing caption, tags, personalRating, isFavorite, and color fields
-    // that the web app supports at creation time. Users must edit the location post-create to add these.
-    
     /// Create a new location with photo using geocoded address data
     func createLocation(
         name: String,
@@ -52,8 +135,22 @@ final class LocationService {
         photoLocation: CLLocation?,
         photoExif: EXIFMetadata? = nil,
         details: String? = nil,          // Location details (free-text from iOS form)
-        productionDate: Date? = nil      // Optional production/filming date
-    ) async throws -> Location {
+        productionDate: Date? = nil,     // Optional production/filming date
+        productionNotes: String? = nil,
+        tags: [String]? = nil,
+        indoorOutdoor: String? = "outdoor",
+        parking: String? = nil,
+        entryPoint: String? = nil,
+        access: String? = nil,
+        operatingHours: String? = nil,
+        contactPerson: String? = nil,
+        contactPhone: String? = nil,
+        permitRequired: Bool? = nil,
+        permitCost: Double? = nil,
+        restrictions: String? = nil,
+        siteAssessment: SiteAssessment? = nil,
+        siteAssessmentEnabled: Bool = false
+    ) async throws -> (location: Location, photoUploadFailed: Bool) {
         isLoading = true
         
         do {
@@ -61,24 +158,29 @@ final class LocationService {
             Log.debug("Creating location", logger: Log.locations)
             #endif
 
-            let productionDateString = productionDate.map(ProductionDate.canonical)
-            
             // Step 1: Create location with full address data
-            let createRequest = CreateLocationRequest(
-                placeId: geocodedAddress.placeId,
+            let createRequest = Self.makeCreateRequest(
                 name: name,
-                address: geocodedAddress.formattedAddress,
+                type: type,
                 latitude: latitude,
                 longitude: longitude,
-                type: type,  // Keep original case (uppercase) to match web app
-                notes: nil,
-                rating: nil,
-                productionDate: productionDateString,
+                geocodedAddress: geocodedAddress,
                 details: details,
-                street: geocodedAddress.fullStreet,
-                city: geocodedAddress.city,
-                state: geocodedAddress.state,
-                zipcode: geocodedAddress.zipcode
+                productionDate: productionDate,
+                productionNotes: productionNotes,
+                tags: tags,
+                indoorOutdoor: indoorOutdoor,
+                parking: parking,
+                entryPoint: entryPoint,
+                access: access,
+                operatingHours: operatingHours,
+                contactPerson: contactPerson,
+                contactPhone: contactPhone,
+                permitRequired: permitRequired,
+                permitCost: permitCost,
+                restrictions: restrictions,
+                siteAssessment: siteAssessment,
+                siteAssessmentEnabled: siteAssessmentEnabled
             )
             
             let response: CreateLocationResponse = try await apiClient.post(
@@ -94,6 +196,7 @@ final class LocationService {
             #endif
             
             // Step 2: Upload photo to the location
+            var photoUploadFailed = false
             do {
                 _ = try await photoUploadService.uploadPhoto(
                     image: photo,
@@ -107,16 +210,22 @@ final class LocationService {
                 Log.debug("Photo uploaded", logger: Log.photos)
                 #endif
                 
-                // Step 3: Fetch the updated location using UserSave ID to get the photo data
-                location = try await fetchLocation(userSaveId: userSaveId)
             } catch {
-                // Photo upload failed, but location was created
+                photoUploadFailed = true
                 Log.photos.error("Location created but photo upload failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
-                // Continue anyway - location exists
             }
-            
+
+            if !photoUploadFailed {
+                // A failed refresh does not mean that the photo upload failed.
+                do {
+                    location = try await fetchLocation(userSaveId: userSaveId)
+                } catch {
+                    Log.locations.error("Created location refresh failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
+                }
+            }
+
             isLoading = false
-            return location
+            return (location, photoUploadFailed)
             
         } catch {
             isLoading = false
@@ -127,7 +236,124 @@ final class LocationService {
         }
     }
     
+    static func makeCreateRequest(
+        name: String,
+        type: String,
+        latitude: Double,
+        longitude: Double,
+        geocodedAddress: GeocodedAddress,
+        details: String?,
+        productionDate: Date?,
+        productionNotes: String? = nil,
+        tags: [String]? = nil,
+        indoorOutdoor: String? = "outdoor",
+        parking: String? = nil,
+        entryPoint: String? = nil,
+        access: String? = nil,
+        operatingHours: String? = nil,
+        contactPerson: String? = nil,
+        contactPhone: String? = nil,
+        permitRequired: Bool? = nil,
+        permitCost: Double? = nil,
+        restrictions: String? = nil,
+        siteAssessment: SiteAssessment? = nil,
+        siteAssessmentEnabled: Bool = false
+    ) -> CreateLocationRequest {
+        var request = CreateLocationRequest(
+            placeId: geocodedAddress.placeId,
+            name: name,
+            address: geocodedAddress.formattedAddress,
+            latitude: latitude,
+            longitude: longitude,
+            type: type,
+            notes: nil,
+            rating: nil,
+            productionDate: productionDate.map(ProductionDate.canonical),
+            details: details,
+            street: geocodedAddress.street,
+            city: geocodedAddress.city,
+            state: geocodedAddress.state,
+            zipcode: geocodedAddress.zipcode,
+            number: geocodedAddress.streetNumber
+        )
+        request.productionNotes = productionNotes
+        let optionalText: (String?) -> String? = { value in
+            guard let value,
+                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return nil
+            }
+            return value
+        }
+        request.tags = tags?.isEmpty == true ? nil : tags
+        request.indoorOutdoor = indoorOutdoor
+        request.parking = optionalText(parking)
+        request.entryPoint = optionalText(entryPoint)
+        request.access = optionalText(access)
+        request.operatingHours = optionalText(operatingHours)
+        request.contactPerson = optionalText(contactPerson)
+        request.contactPhone = optionalText(contactPhone)
+        request.permitRequired = permitRequired
+        request.permitCost = permitCost
+        request.restrictions = optionalText(restrictions)
+        request.siteAssessment = siteAssessmentEnabled ? siteAssessment : nil
+        return request
+    }
+
     // MARK: - Fetch Locations
+
+    /// Checks the global feature gate, not permission to read or edit a specific location.
+    func fetchSiteAssessmentAvailability() async throws -> Bool {
+        do {
+            let response: SiteAssessmentAvailabilityResponse = try await apiClient.get("/api/locations?limit=1")
+            return response.siteAssessmentEnabled
+        } catch {
+            Log.locations.error("Assessment availability check failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
+            throw error
+        }
+    }
+
+    /// Fetches a fresh projection; consumers must invalidate it when access or the session changes.
+    func fetchSiteAssessmentAccess(
+        locationID: Int,
+        source: SiteAssessmentSource
+    ) async throws -> SiteAssessmentAccessSnapshot {
+        guard (1...Int(Int32.max)).contains(locationID) else {
+            throw SiteAssessmentAccessError.invalidLocationID
+        }
+        let query: String
+        switch source {
+        case .saved:
+            query = "source=user"
+        case .publicLocation(let saverID), .friend(let saverID):
+            guard (1...Int(Int32.max)).contains(saverID) else {
+                throw SiteAssessmentAccessError.invalidSaverID
+            }
+            if case .publicLocation = source {
+                query = "source=public&saver=\(saverID)"
+            } else {
+                query = "source=friend&saver=\(saverID)"
+            }
+        }
+        let path = "/api/locations/\(locationID)/assessment-access?\(query)"
+        let context = APIClient.currentRequestContext()
+        do {
+            let result: SiteAssessmentAccessSnapshot
+            switch source {
+            case .saved:
+                let snapshot: SavedAssessmentSnapshot = try await apiClient.get(path)
+                result = .saved(snapshot)
+            case .publicLocation, .friend:
+                let snapshot: SocialAssessmentSnapshot = try await apiClient.get(path)
+                result = .social(snapshot)
+            }
+            try Task.checkCancellation()
+            guard APIClient.protectedWorkAllowed(context) else { throw CancellationError() }
+            return result
+        } catch {
+            Log.locations.error("Assessment access check failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
+            throw error
+        }
+    }
     
     /// Fetch a single location by UserSave ID
     func fetchLocation(userSaveId: Int) async throws -> Location {

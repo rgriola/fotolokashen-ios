@@ -204,15 +204,16 @@ nonisolated final class APIClient: Sendable {
         try await request(path: path, method: "GET", body: nil as String?, authenticated: authenticated)
     }
 
-    /// Make an anonymous GET without cookies, credentials, redirects or a local cache.
+    /// Make a GET without cookies, credential storage, redirects or a local cache.
     func getTransient<T: Decodable & Sendable>(
-        _ path: String
+        _ path: String,
+        authenticated: Bool = false
     ) async throws -> T {
         try await request(
             path: path,
             method: "GET",
             body: nil as String?,
-            authenticated: false,
+            authenticated: authenticated,
             useTransientSession: true
         )
     }

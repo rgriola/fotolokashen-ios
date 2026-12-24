@@ -33,7 +33,7 @@ struct PublicShareLocationView: View {
                                 .accessibilityLabel("Type: \(type)")
                         }
 
-                        if ShareMapFlow.validCoordinate(latitude: location.lat, longitude: location.lng) {
+                        if canRequestMap(for: location) {
                             Button(action: onShowOnMap) {
                                 Label {
                                     VStack(alignment: .leading) {
@@ -196,6 +196,12 @@ struct PublicShareLocationView: View {
         guard let value else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func canRequestMap(for location: PublicSharedLocation) -> Bool {
+        if location.view == .preview { return true }
+        guard let latitude = location.lat, let longitude = location.lng else { return false }
+        return ShareMapFlow.validCoordinate(latitude: latitude, longitude: longitude)
     }
 
     private func hasLogistics(_ location: PublicSharedLocation) -> Bool {

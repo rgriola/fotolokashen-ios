@@ -285,6 +285,18 @@ struct LocationDetailView: View {
                 },
                 onVisibilityUnconfirmed: { updated in
                     viewModel.markVisibilityUnconfirmed(updated: updated)
+                },
+                onSavePartiallyCompleted: { confirmed in
+                    let generation: UInt64
+                    if let confirmed {
+                        generation = viewModel.recordEdited(confirmed)
+                    } else {
+                        generation = viewModel.recordUnconfirmedEdit()
+                    }
+                    // The PATCH predates deletion; show no cached photos while reloading.
+                    viewModel.photos = []
+                    viewModel.isLoadingPhotos = true
+                    Task { await viewModel.reloadEdited(generation) }
                 }
             )
         }
@@ -683,7 +695,7 @@ struct LocationVisibilityPresentation {
         case .private:
             return "Private"
         case .following:
-            return isOwner ? "People I Follow" : "People the Owner Follows"
+            return "Restricted"
         }
     }
 
@@ -697,9 +709,7 @@ struct LocationVisibilityPresentation {
         case .private:
             return isOwner ? "Only you can view" : "Only the owner can view"
         case .following:
-            return isOwner
-                ? "You and people you follow can view"
-                : "The owner and people the owner follows can view"
+            return "Access is limited by the location's visibility policy"
         }
     }
 

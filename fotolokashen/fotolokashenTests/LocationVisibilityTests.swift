@@ -552,9 +552,9 @@ extension LocationVisibilityTests {
                 image: AppIcons.visibilityPrivate
             ),
             PresentationCase(
-                visibility: .following, ownerTitle: "People I Follow", viewerTitle: "People the Owner Follows",
-                ownerAudience: "You and people you follow can view",
-                viewerAudience: "The owner and people the owner follows can view",
+                visibility: .following, ownerTitle: "Restricted", viewerTitle: "Restricted",
+                ownerAudience: "Access is limited by the location's visibility policy",
+                viewerAudience: "Access is limited by the location's visibility policy",
                 image: AppIcons.visibilityFollowing
             )
         ]

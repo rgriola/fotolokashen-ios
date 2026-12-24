@@ -5,20 +5,19 @@ import XCTest
 
 nonisolated final class InfrastructureObservationTests: XCTestCase {
     @MainActor
-    func testLocationServiceLoadingStateIsObservable() async {
+    func testLocationServiceLoadingStateIsObservable() {
         let locationService = LocationService()
         let changed = expectation(description: "LocationService.isLoading change is observed")
-        let waiter = ObservationWaiter(
-            locationService,
-            \.isLoading,
-            fulfilling: changed,
-            where: { $0 }
-        )
+
+        withObservationTracking {
+            _ = locationService.isLoading
+        } onChange: {
+            changed.fulfill()
+        }
 
         locationService.isLoading = true
 
-        await fulfillment(of: [changed], timeout: 1)
-        waiter.cancel()
+        wait(for: [changed], timeout: 0)
         XCTAssertTrue(locationService.isLoading)
     }
 

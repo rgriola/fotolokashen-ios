@@ -50,10 +50,10 @@ final class DelayedShareProtocol: URLProtocol {
             return
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(
-            self,
-            didLoad: Data(#"{"share":{"name":"Pier","lat":1,"lng":2,"photos":[],"expiresAt":"later"}}"#.utf8)
-        )
+        let body = url.lastPathComponent == "assessment-access"
+            ? #"{"siteAssessment":null}"#
+            : #"{"share":{"view":"full","name":"Pier","lat":1,"lng":2,"photos":[],"expiresAt":"later"}}"#
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
 

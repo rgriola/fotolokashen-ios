@@ -234,6 +234,7 @@ final class ProductionDateUpdateRequestTests: XCTestCase {
         _ message: String = ""
     ) throws {
         let payload = try ProductionDateTestSupport.jsonObject(from: request)
+        XCTAssertTrue(payload["details"] is NSNull, "Details must remain an explicit JSON null. \(message)")
         XCTAssertTrue(NSDictionary(dictionary: payload).isEqual(to: expected), message)
     }
 
@@ -258,7 +259,8 @@ final class ProductionDateUpdateRequestTests: XCTestCase {
         let expectedFields: [String: Any] = [
             "name": "Spot", "rating": 4.5, "type": "BROLL", "productionNotes": "Notes",
             "entryPoint": "Gate", "parking": "Street", "access": "Open",
-            "indoorOutdoor": "OUTDOOR", "isPermanent": false, "street": "Main", "number": "123",
+            "indoorOutdoor": "OUTDOOR", "isPermanent": false, "details": NSNull(),
+            "street": "Main", "number": "123",
             "city": "Town", "state": "NY", "zipcode": "10001", "tags": ["scout"],
             "isFavorite": false, "personalRating": 3.5, "visibility": "private",
             "expectedVisibilityVersion": 7, "expectedUserSaveId": 42
@@ -307,7 +309,7 @@ final class ProductionDateEditFlowTests: XCTestCase {
         XCTAssertNil(unchangedPayload["notes"])
         XCTAssertNil(unchangedPayload["details"])
         XCTAssertNil(unchangedPayload["tags"])
-        XCTAssertEqual(unchangedPayload["isFavorite"] as? Bool, false)
+        XCTAssertNil(unchangedPayload["isFavorite"], "An unchanged favorite must not be sent")
         XCTAssertNil(unchangedPayload["visibility"])
 
         viewModel.productionDate = try XCTUnwrap(ProfileDate.calendar.date(from: DateComponents(

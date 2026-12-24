@@ -183,6 +183,23 @@ fotolokashen-ios/
 
 ## Getting Started
 
+**CI notes updated:** December 23, 2026, 1:20 PM EST
+
+### GitHub checks
+
+The iOS CI workflow builds and runs the unit-test target on an iPhone simulator.
+It uses ad-hoc simulator signing so Keychain tests have their required
+entitlements; no signing certificate is needed. It does not run UI tests or
+exercise production services. CI uses placeholder Maps configuration and an
+invalid backend address; no application credentials are required.
+
+The Swift CodeQL workflow performs a separate, manually specified simulator
+build. Before using it, switch this repository from CodeQL default setup to
+advanced setup: default setup blocks uploads from custom CodeQL workflows.
+Confirm successful scans on the integration branch and `main` before requiring
+the check or relying on pull-request alert comparisons. The existing default
+setup has no active language and its Swift autobuild did not succeed.
+
 ### Prerequisites
 
 - macOS 26.6+ for Xcode 27.2

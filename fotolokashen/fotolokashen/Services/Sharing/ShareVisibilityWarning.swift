@@ -3,12 +3,13 @@ import Foundation
 /// Describes the bearer-link access granted independently of location visibility.
 enum ShareVisibilityWarning {
 
-    
-    
     static let publicDisclosure =
-        "This link can be viewed by anyone without signing in. It is good for 7 days."
+        "Links for public locations can be viewed without signing in. Links for following locations require sign-in and the applicable relationships. Private locations cannot be shared. A link lasts up to seven days."
 
-    static func warning(for visibility: LocationVisibility?) -> AppError? {
+    static func warning(
+        for visibility: LocationVisibility?,
+        policy: LocationVisibilityPolicy? = nil
+    ) -> AppError? {
         guard let visibility, visibility.isConfirmed else {
             return makeWarning(
                 title: "Visibility Unconfirmed",
@@ -24,8 +25,14 @@ enum ShareVisibilityWarning {
                 message: publicDisclosure
             )
         case .following:
+            guard let policy else {
+                return makeWarning(
+                    title: "Visibility Policy Unavailable",
+                    message: "The audience for this saved location could not be confirmed. " + publicDisclosure
+                )
+            }
             return makeWarning(
-                title: "People I Follow",
+                title: policy.followingAudienceTitle,
                 message: publicDisclosure
             )
         }
