@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 23, 2026, 7:54 PM EST
+**Last updated:** December 23, 2026, 9:32 PM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -45,7 +45,7 @@ The iOS notes describe current implementation, not completed parity.
 | Address and coordinates | Selected location / read-only | Yes, with map navigation | Create requires address, place ID and `lat`/`lng`; iOS currently requires photo GPS. Manual photo-location correction is Phase 2, not photo-optional map creation. |
 | Production date | Optional / optional | If set | Calendar day `YYYY-MM-DD`; clear with null. iOS already models calendar dates. |
 | Production notes | Optional / optional | If set | Max 2,000; empty text or null clears. iOS edits it but does not collect it on create. |
-| Tags | Optional / optional | If present | Max 20, each 1–25 characters; web control rejects duplicates and permits letters, numbers, whitespace and hyphens. `[]` clears. iOS has an edit control; create and validation need alignment. |
+| Tags | Optional / optional | If present | Max 20, each 1–25 UTF-16 units; web control rejects exact duplicates and permits ASCII letters, numbers, whitespace and hyphens. `[]` clears. iOS edit matches these rules; create still needs a control. |
 | Environment | Optional / optional | If set | `indoor`, `outdoor`, `both` or null; iOS supports editing, not creation. |
 | Contact person | Optional / optional | If authorized | Max 100; empty text or null clears. iOS detail supports it, forms do not. |
 | Contact phone | Optional / optional | If authorized; callable on web | Text, max 50; empty text or null clears. iOS detail supports it, forms do not. |
@@ -133,6 +133,10 @@ Photo-first creation sends the geocoded street name and street number as
 separate fields, matching the web contract. The create request can also
 represent optional favorite and permanent flags without dropping `false`;
 creation controls and additional field wiring remain Phase 2 work.
+The existing iOS tag editor matches web character, duplicate and trimming
+rules for changed tags. It preserves untouched legacy tags on unrelated edits.
+Public-profile photo responses now retain photo captions through read-only
+detail loading and refresh. Location captions remain separate.
 Remaining Phase 1 work includes completing field and clearing coverage,
 end-to-end conflict and uncertain-response testing, and cross-platform
 integration. Visibility policy fencing also requires a backend that enforces

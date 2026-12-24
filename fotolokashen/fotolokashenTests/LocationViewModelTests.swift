@@ -440,8 +440,10 @@ final class LocationViewModelTests: XCTestCase {
         let vm = EditLocationViewModel(location: makeLocation())
         let cases = [
             (String(repeating: "a", count: 26), "Each tag must be 25 characters or fewer."),
-            ("one, One", "Tags must be unique, ignoring capitalization."),
-            ("one, two!", "Tags may contain letters, numbers, spaces, and hyphens only."),
+            ("one, one", "Tags must be unique."),
+            ("one, two!", "Tags may contain ASCII letters, numbers, spaces, and hyphens only."),
+            ("café", "Tags may contain ASCII letters, numbers, spaces, and hyphens only."),
+            ("one\u{0085}two", "Tags may contain ASCII letters, numbers, spaces, and hyphens only."),
             ((0...20).map { "tag\($0)" }.joined(separator: ", "), "the limit is 20")
         ]
         for (invalid, expectedFeedback) in cases {
@@ -452,11 +454,29 @@ final class LocationViewModelTests: XCTestCase {
             XCTAssertTrue(vm.tagAccessibilityHint.contains(expectedFeedback), invalid)
         }
 
-        vm.tagsText = "café, 123, north-east"
+        vm.tagsText = "one, One, 123, north-east"
         XCTAssertTrue(vm.canSave)
         XCTAssertNil(vm.tagValidationMessage)
+        XCTAssertEqual(vm.makeUpdateRequest().tags, ["one", "One", "123", "north-east"])
+        vm.tagsText = "\u{FEFF}one\u{00A0}, two\u{2003}words"
+        XCTAssertEqual(vm.parsedTags, ["one", "two\u{2003}words"])
+        XCTAssertTrue(vm.canSave)
+        vm.tagsText = String(repeating: "a", count: 25)
+        XCTAssertTrue(vm.canSave)
         vm.tagsText = (1...20).map { "tag\($0)" }.joined(separator: ", ")
         XCTAssertTrue(vm.canSave)
+    }
+
+    @MainActor
+    func testUnchangedNonWebTagsDoNotBlockOtherEdits() throws {
+        let vm = EditLocationViewModel(location: makeLocation(tags: ["café", "one", "one"]))
+        vm.isFavorite = true
+        XCTAssertTrue(vm.canSave)
+        XCTAssertTrue(vm.tagFeedbackText.contains("preserved"))
+        let payload = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(vm.makeUpdateRequest())) as? [String: Any]
+        )
+        XCTAssertNil(payload["tags"])
     }
 
     @MainActor

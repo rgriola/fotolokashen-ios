@@ -153,6 +153,13 @@ final class EditLocationViewModel {
     static let contactPhoneLimit = 50
     static let tagCountLimit = 20
     static let tagLengthLimit = 25
+    // Matches the web tag control's ECMAScript whitespace and trim rules.
+    private static let tagWhitespace = CharacterSet(
+        charactersIn: "\t\n\u{000B}\u{000C}\r \u{00A0}\u{1680}"
+            + "\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}"
+            + "\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}"
+            + "\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}"
+    )
 
     enum LimitedTextField: CaseIterable {
         case name
@@ -176,7 +183,7 @@ final class EditLocationViewModel {
     var parsedTags: [String] {
         tagsText
             .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .map { $0.trimmingCharacters(in: Self.tagWhitespace) }
             .filter { !$0.isEmpty }
     }
 
@@ -222,11 +229,22 @@ final class EditLocationViewModel {
         let tags = parsedTags
         guard !tagsAreUnchanged else { return true }
         return tags.count <= Self.tagCountLimit
-            && Set(tags.map { $0.lowercased() }).count == tags.count
+            && Set(tags).count == tags.count
             && tags.allSatisfy { tag in
                 tag.utf16.count <= Self.tagLengthLimit
-                    && tag.allSatisfy { $0.isLetter || $0.isNumber || $0.isWhitespace || $0 == "-" }
+                    && Self.hasValidTagCharacters(tag)
             }
+    }
+
+    private static func hasValidTagCharacters(_ tag: String) -> Bool {
+        tag.unicodeScalars.allSatisfy { scalar in
+            switch scalar.value {
+            case 45, 48...57, 65...90, 97...122:
+                true
+            default:
+                tagWhitespace.contains(scalar)
+            }
+        }
     }
 
     /// A changed value must meet the API limit; an untouched legacy value is
@@ -281,11 +299,11 @@ final class EditLocationViewModel {
         if let tag = tags.first(where: { $0.utf16.count > Self.tagLengthLimit }) {
             return "“\(tag)” is \(tag.utf16.count) characters long. Each tag must be \(Self.tagLengthLimit) characters or fewer."
         }
-        if Set(tags.map { $0.lowercased() }).count != tags.count {
-            return "Tags must be unique, ignoring capitalization."
+        if Set(tags).count != tags.count {
+            return "Tags must be unique."
         }
-        if tags.contains(where: { !$0.allSatisfy { $0.isLetter || $0.isNumber || $0.isWhitespace || $0 == "-" } }) {
-            return "Tags may contain letters, numbers, spaces, and hyphens only."
+        if tags.contains(where: { !Self.hasValidTagCharacters($0) }) {
+            return "Tags may contain ASCII letters, numbers, spaces, and hyphens only."
         }
         return nil
     }
@@ -293,10 +311,8 @@ final class EditLocationViewModel {
     var tagFeedbackText: String {
         let tags = tagsAreUnchanged ? originalTags : parsedTags
         let isUnchanged = tagsAreUnchanged
-        let hasDuplicateTags = Set(tags.map { $0.lowercased() }).count != tags.count
-        let hasInvalidCharacters = tags.contains {
-            !$0.allSatisfy { $0.isLetter || $0.isNumber || $0.isWhitespace || $0 == "-" }
-        }
+        let hasDuplicateTags = Set(tags).count != tags.count
+        let hasInvalidCharacters = tags.contains { !Self.hasValidTagCharacters($0) }
         let hasLegacyViolation = tags.count > Self.tagCountLimit
             || tags.contains(where: { $0.utf16.count > Self.tagLengthLimit })
             || hasDuplicateTags || hasInvalidCharacters

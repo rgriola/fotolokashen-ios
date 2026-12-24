@@ -337,6 +337,40 @@ extension LocationDetailPhotoRefreshTests {
         #expect(viewModel.photos.first?.url != inlineExpired.url)
     }
 
+    @Test("Read-only profile photo captions survive decoding and refresh")
+    @MainActor
+    func readOnlyRefreshPreservesPhotoCaptions() async throws {
+        let json = """
+        {"locations":[{"id":42,"caption":"Location caption","savedAt":null,
+          "location":{"id":902,"name":"Spot","lat":40.7,"lng":-73.9,
+            "photos":[{"id":2,"imagekitFilePath":"/synthetic/photo.jpg",
+              "isPrimary":true,"caption":"Photo caption",
+              "sizes":{"gallery":"https://images.example.test/photo.jpg?ik-s=test&ik-t=4102444800"}},
+              {"id":3,"imagekitFilePath":"/synthetic/no-caption.jpg","isPrimary":false},
+              {"id":4,"imagekitFilePath":"/synthetic/null-caption.jpg","caption":null}]}}]}
+        """
+        let response = try JSONDecoder().decode(UserLocationsResponse.self, from: Data(json.utf8))
+        let source = FakePhotoDataSource(publicLocations: response.locations)
+        let viewModel = LocationDetailViewModel(
+            location: makeLocation(id: 902),
+            mode: .readOnly(
+                socialLocationId: 902,
+                ownerUsername: "photo-owner",
+                ownerDisplayName: "Photo Owner",
+                inlinePhotos: []
+            ),
+            repository: LocationRepository(),
+            photoDataSource: source
+        )
+
+        await viewModel.loadPhotos()
+
+        #expect(source.publicUsernames == ["photo-owner"])
+        #expect(viewModel.photos.map(\.caption) == ["Photo caption", nil, nil])
+        #expect(viewModel.photos.first?.galleryURL?.absoluteString
+            == "https://images.example.test/photo.jpg?ik-s=test&ik-t=4102444800")
+    }
+
     @MainActor
     private func makeLocation(id: Int, saveID: Int? = nil) -> Location {
         Location(
