@@ -59,11 +59,24 @@ nonisolated struct LocationShareService: Sendable {
     }
 
     func resolve(token: String) async throws -> PublicSharedLocation {
+        let share = try await resolve(token: token, authenticated: false)
+        guard share.view == .preview else {
+            throw LocationShareServiceError.invalidShareResponse
+        }
+        return share
+    }
+
+    func resolveForAuthenticatedViewer(token: String) async throws -> PublicSharedLocation {
+        try await resolve(token: token, authenticated: true)
+    }
+
+    private func resolve(token: String, authenticated: Bool) async throws -> PublicSharedLocation {
         guard ShareLinkURLValidator.isValidToken(token) else {
             throw LocationShareServiceError.invalidToken
         }
         let response: PublicLocationShareResponse = try await client.getTransient(
-            "/api/share/\(token)"
+            "/api/share/\(token)",
+            authenticated: authenticated
         )
         return response.share
     }
@@ -132,10 +145,16 @@ nonisolated enum LocationShareBlockReason: String, Codable, Sendable {
 }
 
 nonisolated struct PublicSharedLocation: Decodable, Equatable, Sendable {
+    nonisolated enum View: String, Decodable, Sendable {
+        case preview
+        case full
+    }
+
+    let view: View
     let name: String
     let address: String?
-    let lat: Double
-    let lng: Double
+    let lat: Double?
+    let lng: Double?
     let type: String?
     let photos: [PublicSharedPhoto]
     let expiresAt: String
@@ -155,23 +174,47 @@ nonisolated struct PublicSharedLocation: Decodable, Equatable, Sendable {
 
     // Deliberately separate from Location: public bearer access never decodes owner details.
     private enum CodingKeys: String, CodingKey {
-        case name, address, lat, lng, type, photos, expiresAt
+        case view, name, address, lat, lng, type, photos, expiresAt
         case details, caption, productionNotes, access, entryPoint, parking
         case bestTimeOfDay, indoorOutdoor, operatingHours, permitRequired, permitCost, restrictions, productionDate
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        view = try container.decode(View.self, forKey: .view)
         name = try container.decode(String.self, forKey: .name)
         address = try container.decodeIfPresent(String.self, forKey: .address)
+        photos = try container.decode([PublicSharedPhoto].self, forKey: .photos)
+        expiresAt = try container.decode(String.self, forKey: .expiresAt)
+        productionNotes = try container.decodeIfPresent(String.self, forKey: .productionNotes)
+        guard view == .full else {
+            guard photos.count <= 1, photos.allSatisfy(\.isPrimary) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .photos, in: container, debugDescription: "Invalid share preview photos"
+                )
+            }
+            lat = nil
+            lng = nil
+            type = nil
+            details = nil
+            caption = nil
+            access = nil
+            entryPoint = nil
+            parking = nil
+            bestTimeOfDay = nil
+            indoorOutdoor = nil
+            operatingHours = nil
+            permitRequired = nil
+            permitCost = nil
+            restrictions = nil
+            productionDate = nil
+            return
+        }
         lat = try container.decode(Double.self, forKey: .lat)
         lng = try container.decode(Double.self, forKey: .lng)
         type = try container.decodeIfPresent(String.self, forKey: .type)
-        photos = try container.decode([PublicSharedPhoto].self, forKey: .photos)
-        expiresAt = try container.decode(String.self, forKey: .expiresAt)
         details = try container.decodeIfPresent(String.self, forKey: .details)
         caption = try container.decodeIfPresent(String.self, forKey: .caption)
-        productionNotes = try container.decodeIfPresent(String.self, forKey: .productionNotes)
         access = try container.decodeIfPresent(String.self, forKey: .access)
         entryPoint = try container.decodeIfPresent(String.self, forKey: .entryPoint)
         parking = try container.decodeIfPresent(String.self, forKey: .parking)
@@ -221,6 +264,7 @@ nonisolated struct PublicLocationShareResponse: Decodable, Sendable {
 enum LocationShareServiceError: Error {
     case invalidToken
     case invalidShareURL
+    case invalidShareResponse
     case revokeFailed
     case visibilityPolicyUnavailable
 }

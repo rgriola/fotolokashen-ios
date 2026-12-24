@@ -7,11 +7,13 @@ import Observation
 final class ShareMapFlow {
     enum Failure: Equatable {
         case unavailable
+        case restricted
         case connectionOrServer
 
         var title: String {
             switch self {
             case .unavailable: "Shared Location Unavailable"
+            case .restricted: "Location Access Restricted"
             case .connectionOrServer: "Couldn't Load Shared Location"
             }
         }
@@ -20,6 +22,8 @@ final class ShareMapFlow {
             switch self {
             case .unavailable:
                 "This share is invalid, expired, revoked, or has invalid location details."
+            case .restricted:
+                "Full location access could not be confirmed. Check your account and try the share link again."
             case .connectionOrServer:
                 "There was a connection or server problem. Check your connection and try the share link again."
             }
@@ -73,7 +77,7 @@ final class ShareMapFlow {
         self.pin = nil
     }
 
-    /// Resolve again, anonymously, after authentication. No owner record is loaded.
+    /// Resolve again for the current authenticated viewer. No owner record is loaded.
     func resolve(
         id: UUID,
         service: LocationShareService = .shared,
@@ -82,15 +86,21 @@ final class ShareMapFlow {
         guard !Task.isCancelled, let intent, intent.id == id,
               intent.sheetDismissed, sessionIsCurrent() else { return }
         do {
-            let share = try await service.resolve(token: intent.token)
+            let share = try await service.resolveForAuthenticatedViewer(token: intent.token)
             guard !Task.isCancelled, self.intent?.id == id, sessionIsCurrent() else { return }
-            guard Self.validCoordinate(latitude: share.lat, longitude: share.lng),
+            guard share.view == .full else {
+                self.intent = nil
+                failure = .restricted
+                return
+            }
+            guard let latitude = share.lat, let longitude = share.lng,
+                  Self.validCoordinate(latitude: latitude, longitude: longitude),
                   let expiry = Self.validExpiry(share.expiresAt, now: Date()) else {
                 self.intent = nil
                 failure = .unavailable
                 return
             }
-            installPin(Pin(id: id, latitude: share.lat, longitude: share.lng, name: share.name, expiresAt: expiry))
+            installPin(Pin(id: id, latitude: latitude, longitude: longitude, name: share.name, expiresAt: expiry))
             self.intent = nil
         } catch {
             guard !Task.isCancelled, self.intent?.id == id, sessionIsCurrent() else { return }

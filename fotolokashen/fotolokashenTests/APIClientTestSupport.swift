@@ -52,7 +52,7 @@ final class DelayedShareProtocol: URLProtocol {
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(
             self,
-            didLoad: Data(#"{"share":{"name":"Pier","lat":1,"lng":2,"photos":[],"expiresAt":"later"}}"#.utf8)
+            didLoad: Data(#"{"share":{"view":"full","name":"Pier","lat":1,"lng":2,"photos":[],"expiresAt":"later"}}"#.utf8)
         )
         client?.urlProtocolDidFinishLoading(self)
     }
