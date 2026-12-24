@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 24, 2026, 12:39 AM EST
+**Last updated:** December 24, 2026, 12:45 AM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -124,6 +124,11 @@ current app session, the save also requires a fresh detail read after
 navigation. Older reads cannot clear a newer uncertain edit or overwrite a
 newer recovery read. Recovery across app restarts and delayed commits still
 needs verification. Users should recheck the result before further edits.
+This recovery now also applies when a metadata PATCH fails without photo
+deletions. The editor cannot distinguish all rejected writes from uncertain
+ones, so it conservatively locks the draft and requires a fresh read in either
+case. Stubbed transport tests cover timeouts and malformed success responses;
+a fresh read cannot rule out a later commit from a timed-out request.
 Owner create, list, detail and update responses now retain the location's
 last-modified timestamp and the save's separate saved timestamp. Metadata-only
 updates and photo refreshes preserve the saved timestamp when it is omitted.

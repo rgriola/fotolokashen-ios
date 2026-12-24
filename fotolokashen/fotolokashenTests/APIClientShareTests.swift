@@ -2,6 +2,62 @@
 import XCTest
 
 extension APIClientTests {
+    func testUnconfirmedMetadataPatchRequiresFreshDetailWithoutPhotoDeletion() async throws {
+        for failure in ["timeout", "malformed success"] {
+            URLProtocolStub.reset()
+            if failure == "timeout" {
+                URLProtocolStub.stubError(URLError(.timedOut))
+            } else {
+                URLProtocolStub.stub(json: "{}", statusCode: 200)
+            }
+            let location = Location(
+                id: 101, name: "Original", address: "Street", latitude: 1, longitude: 2,
+                type: "OTHER", createdAt: "2026-01-01T00:00:00Z",
+                photosCount: nil, thumbnailUrl: nil, userSaveId: 201,
+                visibility: .private, visibilityVersion: 7
+            )
+            let repository = LocationRepository(locationService: LocationService(apiClient: client))
+            repository.locations = [location]
+            let apiClient = try XCTUnwrap(client)
+            let detail = LocationDetailViewModel(
+                location: location, mode: .owner, repository: repository,
+                saveDetailsLoader: { saveID in try await apiClient.get("/api/locations/\(saveID)") }
+            )
+            let edit = EditLocationViewModel(location: location, saveOperations: .init(
+                policy: { _ in .followers },
+                update: { await repository.updateLocation($0, request: $1) },
+                deletePhoto: { _, _ in XCTFail("No photo deletion was requested"); return false },
+                refresh: { _ in XCTFail("No photo refresh was requested"); return nil },
+                updateError: { repository.errorMessage }
+            ))
+            edit.locationName = "Changed"
+            let prepared = try XCTUnwrap(edit.beginSave(), failure)
+            let updated = await edit.saveChanges(prepared)
+
+            XCTAssertNil(updated, failure)
+            XCTAssertEqual(edit.partialSaveStatus, .patchUnconfirmed, failure)
+            XCTAssertFalse(edit.canEdit, failure)
+            let repeated = await edit.saveChanges(prepared)
+            XCTAssertNil(repeated, failure)
+            XCTAssertEqual(URLProtocolStub.requestCount, 1, failure)
+
+            // Mirrors the unconfirmed-save callback when the editor closes.
+            detail.recordUnconfirmedEdit()
+            XCTAssertNotNil(repository.uncertainEditRevision(for: location), failure)
+            XCTAssertFalse(detail.hasVerifiedSavedLocationAccess, failure)
+            URLProtocolStub.stub(json: """
+            {"userSave":{"id":201,"userId":301,"locationId":101,"visibility":"private","visibilityVersion":7,
+             "location":{"id":101,"name":"Server state","lat":1,"lng":2,"createdAt":"2026-01-01T00:00:00Z"}}}
+            """, statusCode: 200)
+            await detail.loadUserSaveDetails()
+            XCTAssertEqual(URLProtocolStub.lastRequest?.httpMethod, "GET", failure)
+            XCTAssertEqual(URLProtocolStub.requestCount, 2, failure)
+            XCTAssertTrue(detail.hasVerifiedSavedLocationAccess, failure)
+            XCTAssertEqual(detail.currentLocation.name, "Server state", failure)
+            XCTAssertEqual(repository.locations.first?.name, "Server state", failure)
+        }
+    }
+
     func testVisibilityConflictAndTimeoutLockEditorWithoutRetryOrPhotoDeletion() async throws {
         for failure in ["conflict", "timeout"] {
             URLProtocolStub.reset()

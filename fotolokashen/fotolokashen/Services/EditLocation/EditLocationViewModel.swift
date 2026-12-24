@@ -119,7 +119,7 @@ final class EditLocationViewModel {
     private(set) var isSaving: Bool = false
     /// A returned update did not confirm the requested audience.
     private(set) var visibilityNeedsConfirmation = false
-    /// A multi-step save did not complete, but some changes may have committed.
+    /// A save did not complete, but some changes may have committed.
     private(set) var savePartiallyCompleted = false
     enum PartialSaveStatus: Equatable {
         case patchConfirmed
@@ -558,9 +558,7 @@ final class EditLocationViewModel {
         let deletionComplete = await deleteMarkedPhotos(prepared.photoIDs)
         guard let updated = await saveOperations.update(location, prepared.request) else {
             errorMessage = saveOperations.updateError()
-            if !prepared.photoIDs.isEmpty {
-                recordUnconfirmedPartialSave()
-            }
+            recordUnconfirmedPartialSave()
             return nil
         }
         hasCompletedSave = true

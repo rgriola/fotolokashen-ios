@@ -352,7 +352,7 @@ nonisolated final class EditLocationSaveTests: XCTestCase {
     }
 
     @MainActor
-    func testMetadataPatchFailureWithoutDeletionsDoesNotReportPartial() async throws {
+    func testMetadataPatchFailureWithoutDeletionsRequiresRefreshBeforeRetry() async throws {
         let fixture = try PhotoSaveFixture()
         fixture.failedUpdate = true
         let edit = fixture.makeEditor()
@@ -362,9 +362,16 @@ nonisolated final class EditLocationSaveTests: XCTestCase {
         let result = await edit.saveChanges(prepared)
 
         XCTAssertNil(result)
-        XCTAssertFalse(edit.savePartiallyCompleted)
+        XCTAssertTrue(edit.savePartiallyCompleted)
+        XCTAssertEqual(edit.partialSaveStatus, .patchUnconfirmed)
         XCTAssertNil(edit.pendingConfirmedPartialLocation)
         XCTAssertEqual(edit.errorMessage, "PATCH failed")
+        XCTAssertEqual(fixture.calls, ["patch"])
+        XCTAssertFalse(edit.canEdit)
+        XCTAssertFalse(edit.canSave)
+        XCTAssertNil(edit.beginSave())
+        let repeated = await edit.saveChanges(prepared)
+        XCTAssertNil(repeated)
         XCTAssertEqual(fixture.calls, ["patch"])
     }
 
