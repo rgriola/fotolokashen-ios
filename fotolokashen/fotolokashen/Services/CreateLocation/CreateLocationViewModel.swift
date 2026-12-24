@@ -18,6 +18,13 @@ import Observation
 import SwiftUI
 import UIKit
 
+enum SiteAssessmentAvailabilityState: Equatable {
+    case loading
+    case available
+    case unavailable
+    case failed(String)
+}
+
 @Observable
 @MainActor
 final class CreateLocationViewModel {
@@ -27,14 +34,41 @@ final class CreateLocationViewModel {
     var locationName: String = ""
     var locationDetails: String = ""
     var locationType: String = "BROLL"
+    var productionNotes: String = ""
+    var tags: [String] = []
+    var tagInput: String = ""
+    var indoorOutdoor: String = "outdoor"
+    var parking: String = ""
+    var entryPoint: String = ""
+    var access: String = ""
+    var operatingHours: String = ""
+    var contactPerson: String = ""
+    var contactPhone: String = ""
+    var permitRequired = false
+    var permitCostText = ""
+    var restrictions: String = ""
+    var assessmentLighting = ""
+    var assessmentPower = ""
+    var assessmentFacilities = ""
+    var assessmentCamera = ""
+    var assessmentLodging = ""
+    private(set) var tagError: String?
 
     var productionDate: Date?
     var hasProductionDate: Bool = false
+    private(set) var siteAssessmentAvailability: SiteAssessmentAvailabilityState = .loading
+
+    var isSiteAssessmentAvailable: Bool {
+        siteAssessmentAvailability == .available
+    }
 
     // MARK: - Published Geocoding State
 
     var isLoadingAddress: Bool = true
     var geocodedAddressData: GeocodedAddress?
+    private(set) var addressError: String?
+    private(set) var selectedLocation: CLLocation?
+    @ObservationIgnored private var addressRequestID = UUID()
 
     // MARK: - Published GPS Spread
 
@@ -44,6 +78,7 @@ final class CreateLocationViewModel {
 
     var createdLocation: Location?
     var showingSuccess: Bool = false
+    private(set) var photoUploadIncomplete = false
 
     // MARK: - Static / Constant
 
@@ -64,6 +99,23 @@ final class CreateLocationViewModel {
 
     static let nameLimit = 50
     static let detailsLimit = 500
+    static let productionNotesLimit = 2000
+    static let shortFieldLimit = 200
+    static let operatingHoursLimit = 500
+    static let contactPersonLimit = 100
+    static let contactPhoneLimit = 50
+    static let restrictionsLimit = 2000
+    static let siteAssessmentFieldLimit = 2000
+    static let tagCountLimit = 20
+    static let tagLengthLimit = 25
+
+    /// ECMAScript `\s`, matching the web tag control's trim and character rules.
+    private static let tagWhitespace = CharacterSet(
+        charactersIn: "\t\n\u{000B}\u{000C}\r \u{00A0}\u{1680}"
+            + "\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}"
+            + "\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}"
+            + "\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}"
+    )
 
     /// True from the first Save tap until the save finishes. Owned here (not read from
     /// the nested `locationService`) so the view re-renders and repeat taps are ignored.
@@ -73,30 +125,169 @@ final class CreateLocationViewModel {
 
     let photoLocation: CLLocation?
     let locationService: LocationService
+    private let addressLookup: @MainActor (Double, Double) async throws -> GeocodedAddress
+    private let siteAssessmentAvailabilityLookup: @MainActor () async throws -> Bool
 
-    init(photoLocation: CLLocation?, locationService: LocationService? = nil) {
+    init(
+        photoLocation: CLLocation?,
+        locationService: LocationService? = nil,
+        addressLookup: (@MainActor (Double, Double) async throws -> GeocodedAddress)? = nil,
+        siteAssessmentAvailabilityLookup: (@MainActor () async throws -> Bool)? = nil
+    ) {
         self.photoLocation = photoLocation
+        self.selectedLocation = photoLocation
         // Construct inside MainActor init body to satisfy Swift 6 isolation.
-        self.locationService = locationService ?? LocationService()
+        let service = locationService ?? LocationService()
+        self.locationService = service
+        self.addressLookup = addressLookup ?? { latitude, longitude in
+            try await service.getGeocodedAddress(latitude: latitude, longitude: longitude)
+        }
+        self.siteAssessmentAvailabilityLookup = siteAssessmentAvailabilityLookup ?? {
+            try await service.fetchSiteAssessmentAvailability()
+        }
     }
 
     // MARK: - Validation
 
     /// True when the form has the minimum required fields and at least one photo.
     func canSave(photoCount: Int) -> Bool {
-        !locationName.trimmingCharacters(in: .whitespaces).isEmpty
-            && !locationDetails.trimmingCharacters(in: .whitespaces).isEmpty
-            && photoLocation != nil
+        !locationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && productionNotes.utf16.count <= Self.productionNotesLimit
+            && locationDetails.utf16.count <= Self.detailsLimit
+            && textFieldsAreWithinLimits
+            && permitCostIsValid
+            && selectedLocation != nil
             && photoCount > 0
+            && !photoUploadIncomplete
     }
 
-    /// Apply hard caps to text fields — call from `.onChange` handlers in the view.
+    /// Keep the existing name and details input caps aligned with web UTF-16 lengths.
     func enforceLimits() {
-        if locationName.count > Self.nameLimit {
-            locationName = String(locationName.prefix(Self.nameLimit))
+        locationName = Self.truncated(locationName, toUTF16: Self.nameLimit)
+        locationDetails = Self.truncated(locationDetails, toUTF16: Self.detailsLimit)
+    }
+
+    func tagInputDidChange() {
+        tagError = nil
+    }
+
+    var permitCostIsValid: Bool {
+        let value = permitCostText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return true }
+        guard let cost = Double(value) else { return false }
+        return cost.isFinite && cost >= 0
+    }
+
+    var parsedPermitCost: Double? {
+        let value = permitCostText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return nil }
+        guard let cost = Double(value), cost.isFinite, cost >= 0 else { return nil }
+        return cost
+    }
+
+    func addTag() {
+        let tag = tagInput.trimmingCharacters(in: Self.tagWhitespace)
+        guard !tag.isEmpty else { return }
+        if tags.contains(tag) {
+            tagError = "Tags must be unique."
+        } else if tags.count >= Self.tagCountLimit {
+            tagError = "You can add up to \(Self.tagCountLimit) tags."
+        } else if tag.utf16.count > Self.tagLengthLimit {
+            tagError = "Each tag must be \(Self.tagLengthLimit) characters or fewer."
+        } else if !Self.hasValidTagCharacters(tag) {
+            tagError = "Tags may contain letters, numbers, spaces, and hyphens only."
+        } else {
+            tags.append(tag)
+            tagInput = ""
+            tagError = nil
         }
-        if locationDetails.count > Self.detailsLimit {
-            locationDetails = String(locationDetails.prefix(Self.detailsLimit))
+    }
+
+    func removeTag(_ tag: String) {
+        tags.removeAll { $0 == tag }
+        tagError = nil
+    }
+
+    private var textFieldsAreWithinLimits: Bool {
+        parking.utf16.count <= Self.shortFieldLimit
+            && entryPoint.utf16.count <= Self.shortFieldLimit
+            && access.utf16.count <= Self.shortFieldLimit
+            && operatingHours.utf16.count <= Self.operatingHoursLimit
+            && contactPerson.utf16.count <= Self.contactPersonLimit
+            && contactPhone.utf16.count <= Self.contactPhoneLimit
+            && restrictions.utf16.count <= Self.restrictionsLimit
+            && (!isSiteAssessmentAvailable || assessmentFieldsAreWithinLimits)
+    }
+
+    private var assessmentFieldsAreWithinLimits: Bool {
+        assessmentLighting.utf16.count <= Self.siteAssessmentFieldLimit
+            && assessmentPower.utf16.count <= Self.siteAssessmentFieldLimit
+            && assessmentFacilities.utf16.count <= Self.siteAssessmentFieldLimit
+            && assessmentCamera.utf16.count <= Self.siteAssessmentFieldLimit
+            && assessmentLodging.utf16.count <= Self.siteAssessmentFieldLimit
+    }
+
+    /// An availability failure affects assessment fields only; photo-first save
+    /// validation and the rest of the create form remain usable.
+    func loadSiteAssessmentAvailability() async {
+        siteAssessmentAvailability = .loading
+        do {
+            let enabled = try await siteAssessmentAvailabilityLookup()
+            try Task.checkCancellation()
+            siteAssessmentAvailability = enabled ? .available : .unavailable
+        } catch is CancellationError {
+            siteAssessmentAvailability = .unavailable
+        } catch {
+            siteAssessmentAvailability = .failed(error.localizedDescription)
+        }
+    }
+
+    /// Shared logistics inputs are reflected in the nested assessment without
+    /// adding a second set of controls for those same values.
+    private var createSiteAssessment: SiteAssessment? {
+        guard isSiteAssessmentAvailable else { return nil }
+        let optionalText: (String) -> String? = { value in
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        let assessment = SiteAssessment(
+            lighting: optionalText(assessmentLighting),
+            power: optionalText(assessmentPower),
+            facilities: optionalText(assessmentFacilities),
+            camera: optionalText(assessmentCamera),
+            lodging: optionalText(assessmentLodging),
+            parking: optionalText(parking),
+            access: optionalText(access),
+            entryPoint: optionalText(entryPoint),
+            operatingHours: optionalText(operatingHours)
+        )
+        return [
+            assessment.lighting, assessment.power, assessment.facilities,
+            assessment.camera, assessment.lodging, assessment.parking,
+            assessment.access, assessment.entryPoint, assessment.operatingHours
+        ].contains(where: { $0 != nil }) ? assessment : nil
+    }
+
+    private static func truncated(_ text: String, toUTF16 limit: Int) -> String {
+        var result = String.UnicodeScalarView()
+        var count = 0
+        for scalar in text.unicodeScalars {
+            let scalarLength = scalar.value > 0xFFFF ? 2 : 1
+            guard count + scalarLength <= limit else { break }
+            result.append(scalar)
+            count += scalarLength
+        }
+        return String(result)
+    }
+
+    private static func hasValidTagCharacters(_ tag: String) -> Bool {
+        tag.unicodeScalars.allSatisfy { scalar in
+            switch scalar.value {
+            case 45, 48...57, 65...90, 97...122:
+                true
+            default:
+                tagWhitespace.contains(scalar)
+            }
         }
     }
 
@@ -119,20 +310,53 @@ final class CreateLocationViewModel {
 
     // MARK: - Geocoding
 
-    /// Reverse-geocode `photoLocation` into `geocodedAddressData`.
+    /// Reverse-geocode the currently selected location.
     func loadAddress() async {
-        guard let location = photoLocation else {
+        guard let location = selectedLocation else {
             isLoadingAddress = false
             return
         }
+        await geocode(location, requestID: addressRequestID)
+    }
+
+    /// Set the location used to create the saved location without changing the
+    /// source photo's GPS/EXIF values used during photo upload.
+    @discardableResult
+    func selectLocation(
+        coordinate: CLLocationCoordinate2D,
+        address: GeocodedAddress? = nil
+    ) -> Task<Void, Never>? {
+        guard CLLocationCoordinate2DIsValid(coordinate),
+              coordinate.latitude.isFinite,
+              coordinate.longitude.isFinite else {
+            addressError = "Choose a valid map location."
+            return nil
+        }
+
+        let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        let requestID = UUID()
+        addressRequestID = requestID
+        selectedLocation = location
+        geocodedAddressData = address
+        addressError = nil
+        isLoadingAddress = true
+        return Task {
+            await self.geocode(location, requestID: requestID)
+        }
+    }
+
+    private func geocode(_ location: CLLocation, requestID: UUID) async {
         do {
-            let geocoded = try await locationService.getGeocodedAddress(
-                latitude: location.coordinate.latitude,
-                longitude: location.coordinate.longitude
+            let geocoded = try await addressLookup(
+                location.coordinate.latitude,
+                location.coordinate.longitude
             )
+            guard addressRequestID == requestID else { return }
             geocodedAddressData = geocoded
             isLoadingAddress = false
         } catch {
+            guard addressRequestID == requestID else { return }
+            addressError = error.localizedDescription
             #if DEBUG
             if ConfigLoader.shared.enableDebugLogging {
                 dlog("CreateLocationViewModel", "Geocoding failed")
@@ -202,34 +426,37 @@ final class CreateLocationViewModel {
     /// Drives `photoViewModel.isUploading` / `uploadProgress` for additional photos.
     /// Sets `createdLocation` and `showingSuccess` on success.
     func save(using photoViewModel: PhotoPickerViewModel) async {
-        guard !isSaving else { return }
+        guard !isSaving, canSave(photoCount: photoViewModel.photos.count) else { return }
         isSaving = true
         defer { isSaving = false }
 
         let name = sanitizedName()
         let details = sanitizedDetails()
-        guard !name.isEmpty, !details.isEmpty else { return }
+        guard !name.isEmpty else { return }
+        let notes = productionNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? nil : productionNotes
 
         #if DEBUG
         dlog("CreateLocation", "Saving location")
         #endif
 
-        guard let location = photoLocation else { return }
+        guard let location = selectedLocation else { return }
 
         let photos = photoViewModel.photos
-        let firstPhoto = photos.first?.originalImage
-        let firstPhotoExif = photos.first?.exifMetadata
+        guard let firstPhoto = photos.first else { return }
 
         // Fall back to a coordinate-only "address" if reverse-geocoding failed.
         let geocodedAddress: GeocodedAddress
         if let existing = geocodedAddressData {
             geocodedAddress = existing
         } else {
-            let coordinateString = String(format: "%.6f, %.6f",
-                                          location.coordinate.latitude,
-                                          location.coordinate.longitude)
+            let coordinateString = String(
+                format: "%.6f, %.6f",
+                location.coordinate.latitude,
+                location.coordinate.longitude
+            )
             geocodedAddress = GeocodedAddress(
-                placeId: "photo-\(Date().timeIntervalSince1970)",
+                placeId: "manual-\(UUID().uuidString)",
                 formattedAddress: coordinateString,
                 streetNumber: nil,
                 street: nil,
@@ -241,35 +468,57 @@ final class CreateLocationViewModel {
 
         do {
             // Step 1: Create location with the first photo
-            let createdLoc = try await locationService.createLocation(
+            let result = try await locationService.createLocation(
                 name: name,
                 type: locationType,
                 latitude: location.coordinate.latitude,
                 longitude: location.coordinate.longitude,
                 geocodedAddress: geocodedAddress,
-                photo: firstPhoto ?? UIImage(),
-                photoLocation: location,
-                photoExif: firstPhotoExif,
-                details: details,
-                productionDate: hasProductionDate ? productionDate : nil
+                photo: firstPhoto.originalImage,
+                photoLocation: photoLocation,
+                photoExif: firstPhoto.exifMetadata,
+                details: details.isEmpty ? nil : details,
+                productionDate: hasProductionDate ? productionDate : nil,
+                productionNotes: notes,
+                tags: tags.isEmpty ? nil : tags,
+                indoorOutdoor: indoorOutdoor,
+                parking: parking,
+                entryPoint: entryPoint,
+                access: access,
+                operatingHours: operatingHours,
+                contactPerson: contactPerson,
+                contactPhone: contactPhone,
+                permitRequired: permitRequired,
+                permitCost: parsedPermitCost,
+                restrictions: restrictions,
+                siteAssessment: createSiteAssessment,
+                siteAssessmentEnabled: isSiteAssessmentAvailable
             )
+
+            let createdLoc = result.location
+            createdLocation = createdLoc
+            var uploadFailed = result.photoUploadFailed
 
             // Step 2: Upload remaining photos (2..N) using the pipeline VM's progress state.
             if photos.count > 1 {
                 let remainingPhotos = Array(photos.dropFirst())
-                _ = await uploadRemainingPhotos(
+                let remainingFailed = await uploadRemainingPhotos(
                     remainingPhotos,
                     locationId: createdLoc.id,
-                    location: location,
+                    location: photoLocation,
                     photoViewModel: photoViewModel
                 )
+                uploadFailed = uploadFailed || remainingFailed
             }
 
+            if uploadFailed {
+                photoUploadIncomplete = true
+                return
+            }
             #if DEBUG
             dlog("CreateLocation", "Location created")
             #endif
 
-            createdLocation = createdLoc
             showingSuccess = true
         } catch {
             #if DEBUG
@@ -285,33 +534,33 @@ final class CreateLocationViewModel {
     private func uploadRemainingPhotos(
         _ photos: [PipelinePhoto],
         locationId: Int,
-        location: CLLocation,
+        location: CLLocation?,
         photoViewModel: PhotoPickerViewModel
-    ) async -> [Photo] {
+    ) async -> Bool {
         photoViewModel.isUploading = true
         photoViewModel.uploadProgress = 0.0
         defer { photoViewModel.isUploading = false }
 
         let uploader = PhotoUploadService()
-        var uploaded: [Photo] = []
+        var uploadFailed = false
         let total = Double(photos.count)
 
         for (index, pipelinePhoto) in photos.enumerated() {
             do {
-                let photo = try await uploader.uploadPhoto(
+                _ = try await uploader.uploadPhoto(
                     image: pipelinePhoto.originalImage,
                     locationId: locationId,
                     location: location,
                     caption: pipelinePhoto.caption,
                     exifMetadata: pipelinePhoto.exifMetadata
                 )
-                uploaded.append(photo)
                 photoViewModel.uploadProgress = Double(index + 1) / total
 
                 #if DEBUG
                 dlog("CreateLocation", "Photo upload completed")
                 #endif
             } catch {
+                uploadFailed = true
                 #if DEBUG
                 dlog("CreateLocation", "Photo upload failed")
                 #endif
@@ -319,6 +568,6 @@ final class CreateLocationViewModel {
             }
         }
 
-        return uploaded
+        return uploadFailed
     }
 }

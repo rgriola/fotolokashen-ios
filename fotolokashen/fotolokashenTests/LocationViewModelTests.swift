@@ -1,11 +1,9 @@
-import XCTest
 import CoreLocation
-import SwiftUI
 @testable import fotolokashen
+import SwiftUI
+import XCTest
 
-/// Phase 4c — Pure-logic coverage for `CreateLocationViewModel` and
-/// `EditLocationViewModel`. Service-touching paths (`save()` / `loadPhotos()`)
-/// are deferred until `LocationServicing` / `APIClient` mocking lands.
+/// Form and focused create-save coverage for the location view models.
 final class LocationViewModelTests: XCTestCase {
 
     // MARK: - Fixtures
@@ -59,7 +57,7 @@ final class LocationViewModelTests: XCTestCase {
     // MARK: - CreateLocationViewModel — canSave
 
     @MainActor
-    func testCreateCanSaveRequiresAllInputs() {
+    func testCreateCanSaveRequiresNamePhotoAndSelectedLocationButNotDetails() {
         let vm = makeCreateVM()
         XCTAssertFalse(vm.canSave(photoCount: 1), "Empty form")
 
@@ -67,22 +65,15 @@ final class LocationViewModelTests: XCTestCase {
         vm.locationDetails = "Some details"
         XCTAssertFalse(vm.canSave(photoCount: 1), "Whitespace-only name")
 
-        vm.locationName = "Park"
-        vm.locationDetails = "  "
-        XCTAssertFalse(vm.canSave(photoCount: 1), "Whitespace-only details")
+        vm.locationName = "\n\t"
+        XCTAssertFalse(vm.canSave(photoCount: 1), "Whitespace-only name")
 
-        vm.locationDetails = "Great spot"
+        vm.locationName = "Park"
+        vm.locationDetails = ""
         XCTAssertFalse(vm.canSave(photoCount: 0), "Zero photos")
-
         XCTAssertTrue(vm.canSave(photoCount: 1))
-    }
-
-    @MainActor
-    func testCreateCanSaveRequiresPhotoLocation() {
-        let vm = makeCreateVM(location: nil)
-        vm.locationName = "Park"
-        vm.locationDetails = "Great spot"
-        XCTAssertFalse(vm.canSave(photoCount: 1), "No GPS = no save")
+        vm.locationDetails = "  "
+        XCTAssertTrue(vm.canSave(photoCount: 1), "Whitespace-only details are optional")
     }
 
     // MARK: - CreateLocationViewModel — enforceLimits

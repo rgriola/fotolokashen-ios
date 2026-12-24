@@ -10,6 +10,12 @@ final class MapPlaceSearchService: NSObject {
     private(set) var suggestions: [MKLocalSearchCompletion] = []
     var queryFragment: String = "" {
         didSet {
+            suggestions = []
+            errorMessage = nil
+            activeSearch?.cancel()
+            activeSearch = nil
+            activeSearchID = nil
+            isSearching = false
             guard completer != nil || !queryFragment.isEmpty else { return }
             completerForUse().queryFragment = queryFragment
         }
@@ -20,6 +26,7 @@ final class MapPlaceSearchService: NSObject {
     /// Created on the first non-empty query so the Map tab doesn't start a completer it never uses.
     @ObservationIgnored private(set) var completer: MKLocalSearchCompleter?
     @ObservationIgnored private var activeSearch: MKLocalSearch?
+    @ObservationIgnored private var activeSearchID: UUID?
 
     private func completerForUse() -> MKLocalSearchCompleter {
         if let completer {
@@ -38,13 +45,24 @@ final class MapPlaceSearchService: NSObject {
         suggestions = []
         errorMessage = nil
         activeSearch?.cancel()
+        activeSearch = nil
+        activeSearchID = nil
+        isSearching = false
     }
 
     /// Resolves a tapped suggestion to a concrete coordinate + name.
     func resolve(_ completion: MKLocalSearchCompletion) async throws -> MKMapItem? {
         activeSearch?.cancel()
+        let searchID = UUID()
+        activeSearchID = searchID
         isSearching = true
-        defer { isSearching = false }
+        defer {
+            if activeSearchID == searchID {
+                isSearching = false
+                activeSearch = nil
+                activeSearchID = nil
+            }
+        }
 
         let request = MKLocalSearch.Request(completion: completion)
         let search = MKLocalSearch(request: request)
@@ -56,11 +74,13 @@ final class MapPlaceSearchService: NSObject {
 
 extension MapPlaceSearchService: @MainActor MKLocalSearchCompleterDelegate {
     func completerDidUpdateResults(_ completer: MKLocalSearchCompleter) {
+        guard completer.queryFragment == queryFragment else { return }
         suggestions = completer.results
         dlog("MapPlaceSearchService", "\(completer.results.count) suggestions for '\(queryFragment)'")
     }
 
     func completer(_ completer: MKLocalSearchCompleter, didFailWithError error: Error) {
+        guard completer.queryFragment == queryFragment else { return }
         dlog("MapPlaceSearchService", "Search completion failed")
         errorMessage = error.localizedDescription
     }

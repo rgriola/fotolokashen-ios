@@ -30,6 +30,27 @@ struct MapPlaceSearchOverlay: View {
             .background(.regularMaterial, in: Capsule())
             .padding(.horizontal)
 
+            if searchService.isSearching {
+                ProgressView("Searching…")
+                    .font(.caption)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    .padding(.horizontal)
+                    .padding(.top, 4)
+            }
+
+            if let error = searchService.errorMessage {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(Color.red)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    .padding(.horizontal)
+                    .padding(.top, 4)
+            }
+
             if !searchService.suggestions.isEmpty {
                 List(searchService.suggestions, id: \.self) { suggestion in
                     Button {
