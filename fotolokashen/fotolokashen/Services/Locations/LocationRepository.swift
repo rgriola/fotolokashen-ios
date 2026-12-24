@@ -78,6 +78,10 @@ final class LocationRepository {
     @ObservationIgnored private var visibilityStates: [VisibilityIdentity: VisibilityState] = [:]
     @ObservationIgnored private var insertionRevisions: [VisibilityIdentity: UInt64] = [:]
     @ObservationIgnored private var deletionRevisions: [VisibilityIdentity: UInt64] = [:]
+    private var uncertainEditRevisions: [VisibilityIdentity: UInt64] = [:]
+    @ObservationIgnored private var uncertainEditRevision: UInt64 = 0
+    @ObservationIgnored private var uncertainEditReads: [VisibilityIdentity: UInt64] = [:]
+    @ObservationIgnored private var uncertainEditReadRevision: UInt64 = 0
 
     init(locationService: LocationService? = nil) {
         // Construct inside MainActor init body to satisfy Swift 6 isolation.
@@ -191,6 +195,8 @@ extension LocationRepository {
             deletionRevisions[identity] = visibilityRevision
             locations.removeAll { $0.id == location.id && $0.userSaveId == userSaveId }
             insertionRevisions.removeValue(forKey: identity)
+            uncertainEditRevisions.removeValue(forKey: identity)
+            uncertainEditReads.removeValue(forKey: identity)
             return true
         } catch {
             guard isCurrentVisibilitySnapshot(snapshot) else { return false }
@@ -291,6 +297,8 @@ extension LocationRepository {
     func removeLocation(id: Int) {
         locations.removeAll { $0.id == id }
         insertionRevisions = insertionRevisions.filter { $0.key.locationID != id }
+        uncertainEditRevisions = uncertainEditRevisions.filter { $0.key.locationID != id }
+        uncertainEditReads = uncertainEditReads.filter { $0.key.locationID != id }
     }
 
     /// Clear all data (for logout).
@@ -299,6 +307,10 @@ extension LocationRepository {
         visibilityStates.removeAll()
         insertionRevisions.removeAll()
         deletionRevisions.removeAll()
+        uncertainEditRevisions.removeAll()
+        uncertainEditRevision = 0
+        uncertainEditReads.removeAll()
+        uncertainEditReadRevision = 0
         visibilityRevision &+= 1
         locations = []
         isLoading = false
@@ -306,6 +318,33 @@ extension LocationRepository {
     }
 
     // MARK: - Visibility reconciliation
+
+    /// Require a fresh detail read for this save on subsequent navigation.
+    func markUncertainEdit(for location: Location) {
+        guard let saveID = location.userSaveId else { return }
+        uncertainEditRevision &+= 1
+        let identity = VisibilityIdentity(locationID: location.id, userSaveID: saveID)
+        uncertainEditRevisions[identity] = uncertainEditRevision
+    }
+
+    func uncertainEditRevision(for location: Location) -> UInt64? {
+        guard let saveID = location.userSaveId else { return nil }
+        return uncertainEditRevisions[VisibilityIdentity(locationID: location.id, userSaveID: saveID)]
+    }
+
+    func beginUncertainEditRead(for location: Location) -> UInt64? {
+        guard let saveID = location.userSaveId, uncertainEditRevision(for: location) != nil else { return nil }
+        uncertainEditReadRevision &+= 1
+        let identity = VisibilityIdentity(locationID: location.id, userSaveID: saveID)
+        uncertainEditReads[identity] = uncertainEditReadRevision
+        return uncertainEditReadRevision
+    }
+
+    func isCurrentUncertainEditRead(_ revision: UInt64?, for location: Location) -> Bool {
+        guard let revision else { return true }
+        guard let saveID = location.userSaveId else { return false }
+        return uncertainEditReads[VisibilityIdentity(locationID: location.id, userSaveID: saveID)] == revision
+    }
 
     /// Capture immediately before a list, photo, detail, or non-visibility PATCH request.
     func visibilitySnapshot() -> VisibilitySnapshot {

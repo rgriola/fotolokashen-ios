@@ -111,6 +111,174 @@ struct LocationDetailPhotoRefreshTests {
         #expect(repository.locations.first?.tags == ["updated"])
     }
 
+    @Test("Uncertain edits require a fresh detail after navigating away")
+    @MainActor
+    func uncertainEditSurvivesNavigation() throws {
+        let original = makeLocation(id: 744, saveID: 904)
+        let otherSave = makeLocation(id: 744, saveID: 905)
+        let repository = LocationRepository()
+        repository.locations = [original, otherSave]
+        let first = LocationDetailViewModel(location: original, mode: .owner, repository: repository)
+        let openBeforeEdit = LocationDetailViewModel(location: original, mode: .owner, repository: repository)
+        let staleDetails = UserSaveWithLocation(
+            id: 904, userId: 301, locationId: 744, location: original,
+            savedAt: nil, color: nil, isFavorite: nil, personalRating: nil,
+            caption: nil, tags: nil, visibility: .public
+        )
+        let initialRequest = try #require(openBeforeEdit.beginUserSaveDetailsRequest())
+        #expect(openBeforeEdit.completeUserSaveDetails(staleDetails, for: initialRequest))
+        #expect(openBeforeEdit.hasVerifiedSavedLocationAccess)
+        let staleRequest = try #require(openBeforeEdit.beginUserSaveDetailsRequest())
+        first.recordUnconfirmedEdit()
+        #expect(!openBeforeEdit.hasVerifiedSavedLocationAccess)
+        #expect(!openBeforeEdit.completeUserSaveDetails(staleDetails, for: staleRequest))
+        #expect(!openBeforeEdit.hasVerifiedSavedLocationAccess)
+        #expect(repository.uncertainEditRevision(for: otherSave) == nil)
+
+        let reopened = LocationDetailViewModel(location: original, mode: .owner, repository: repository)
+        let updated = Location(
+            id: 744, name: "Server state", address: "1 Test Way",
+            latitude: 40.7, longitude: -73.9, type: "BROLL",
+            createdAt: "2026-12-03T00:00:00Z", photosCount: nil,
+            thumbnailUrl: nil, userSaveId: 904
+        )
+        let details = UserSaveWithLocation(
+            id: 904, userId: 301, locationId: 744, location: updated,
+            savedAt: nil, color: nil, isFavorite: nil, personalRating: nil,
+            caption: nil, tags: ["fresh"], visibility: .public
+        )
+        let request = try #require(reopened.beginUserSaveDetailsRequest())
+        #expect(reopened.completeUserSaveDetails(details, for: request))
+        #expect(reopened.hasVerifiedSavedLocationAccess)
+        #expect(reopened.currentLocation.name == "Server state")
+        #expect(reopened.currentLocation.tags == ["fresh"])
+        #expect(repository.locations.first?.name == "Server state")
+
+        let reopenedAgain = LocationDetailViewModel(location: original, mode: .owner, repository: repository)
+        let secondRequest = try #require(reopenedAgain.beginUserSaveDetailsRequest())
+        first.recordUnconfirmedEdit()
+        #expect(!reopenedAgain.hasVerifiedSavedLocationAccess)
+        #expect(!reopenedAgain.completeUserSaveDetails(details, for: secondRequest))
+        let latestRequest = try #require(reopenedAgain.beginUserSaveDetailsRequest())
+        #expect(reopenedAgain.completeUserSaveDetails(details, for: latestRequest))
+        #expect(reopenedAgain.currentLocation.name == "Server state")
+        repository.clear()
+        #expect(repository.uncertainEditRevision(for: original) == nil)
+        #expect(!reopened.hasVerifiedSavedLocationAccess)
+    }
+}
+
+extension LocationDetailPhotoRefreshTests {
+    @Test("An uncertain edit callback after logout cannot revive the old session")
+    @MainActor
+    func uncertainEditAfterLogoutCannotStartRead() {
+        let location = makeLocation(id: 748, saveID: 909)
+        let repository = LocationRepository()
+        let viewModel = LocationDetailViewModel(location: location, mode: .owner, repository: repository)
+        repository.clear()
+
+        viewModel.recordUnconfirmedEdit()
+
+        #expect(viewModel.beginUserSaveDetailsRequest() == nil)
+        #expect(repository.uncertainEditRevision(for: location) == nil)
+    }
+
+    @Test("An older recovery read cannot overwrite a newer detail response")
+    @MainActor
+    func overlappingRecoveryReadsKeepNewestResponse() throws {
+        let original = makeLocation(id: 747, saveID: 908)
+        let repository = LocationRepository()
+        repository.locations = [original]
+        repository.markUncertainEdit(for: original)
+        let olderView = LocationDetailViewModel(location: original, mode: .owner, repository: repository)
+        let newerView = LocationDetailViewModel(location: original, mode: .owner, repository: repository)
+        let olderRead = try #require(olderView.beginUserSaveDetailsRequest())
+        let newerRead = try #require(newerView.beginUserSaveDetailsRequest())
+        let updated = Location(
+            id: 747, name: "Newer server state", address: "1 Test Way",
+            latitude: 40.7, longitude: -73.9, type: "BROLL",
+            createdAt: "2026-12-03T00:00:00Z", photosCount: nil,
+            thumbnailUrl: nil, userSaveId: 908
+        )
+        let newerDetails = UserSaveWithLocation(
+            id: 908, userId: 301, locationId: 747, location: updated,
+            savedAt: nil, color: nil, isFavorite: nil, personalRating: nil,
+            caption: nil, tags: nil, visibility: .public
+        )
+        let olderDetails = UserSaveWithLocation(
+            id: 908, userId: 301, locationId: 747, location: original,
+            savedAt: nil, color: nil, isFavorite: nil, personalRating: nil,
+            caption: nil, tags: nil, visibility: .public
+        )
+        #expect(newerView.completeUserSaveDetails(newerDetails, for: newerRead))
+        #expect(!olderView.completeUserSaveDetails(olderDetails, for: olderRead))
+        #expect(!olderView.hasVerifiedSavedLocationAccess)
+        #expect(repository.locations.first?.name == "Newer server state")
+    }
+
+    @Test("Navigation recovery discards stale photos and keeps access closed when refresh fails")
+    @MainActor
+    func navigationRecoveryClearsStalePhotosOnFailure() async {
+        var original = makeLocation(id: 745, saveID: 906)
+        original.photos = [makeLocationPhoto(id: 1, timestamp: 4_102_444_800)]
+        let repository = LocationRepository()
+        repository.markUncertainEdit(for: original)
+        let viewModel = LocationDetailViewModel(
+            location: original,
+            mode: .owner,
+            repository: repository,
+            saveDetailsLoader: { _ in throw RecoveryTestError.refreshFailed }
+        )
+        viewModel.photos = [makeDetailPhoto(id: 1, timestamp: 4_102_444_800)]
+
+        await viewModel.loadUserSaveDetails()
+
+        #expect(!viewModel.hasVerifiedSavedLocationAccess)
+        #expect(viewModel.photos.isEmpty)
+        #expect(viewModel.currentLocation.photos == nil)
+        #expect(!viewModel.isLoadingDetails)
+    }
+
+    @Test("Navigation recovery reloads the authorized details and photos")
+    @MainActor
+    func navigationRecoveryLoadsFreshDetailsAndPhotos() async {
+        let original = makeLocation(id: 746, saveID: 907)
+        let updated = Location(
+            id: 746, name: "Server state", address: "1 Test Way",
+            latitude: 40.7, longitude: -73.9, type: "BROLL",
+            createdAt: "2026-12-03T00:00:00Z", photosCount: nil,
+            thumbnailUrl: nil, userSaveId: 907
+        )
+        let details = UserSaveWithLocation(
+            id: 907, userId: 301, locationId: 746, location: updated,
+            savedAt: nil, color: nil, isFavorite: nil, personalRating: nil,
+            caption: nil, tags: nil, visibility: .public
+        )
+        let repository = LocationRepository()
+        repository.locations = [original]
+        repository.markUncertainEdit(for: original)
+        let freshPhoto = makeDetailPhoto(id: 2, timestamp: 4_102_444_800)
+        let source = FakePhotoDataSource(ownerPhotos: [freshPhoto])
+        let viewModel = LocationDetailViewModel(
+            location: original,
+            mode: .owner,
+            repository: repository,
+            photoDataSource: source,
+            saveDetailsLoader: { _ in UserSaveDetailResponse(userSave: details) }
+        )
+        viewModel.photos = [makeDetailPhoto(id: 1, timestamp: 4_102_444_800)]
+
+        await viewModel.loadUserSaveDetails()
+
+        #expect(viewModel.hasVerifiedSavedLocationAccess)
+        #expect(viewModel.currentLocation.name == "Server state")
+        #expect(repository.locations.first?.name == "Server state")
+        #expect(source.ownerLocationIDs == [746])
+        #expect(viewModel.photos.map(\.id) == [2])
+    }
+}
+
+extension LocationDetailPhotoRefreshTests {
     @Test("Owner refresh fetches the requested location and replaces expired signed URLs")
     @MainActor
     func ownerRefreshReplacesExpiredPhotoURLs() async {
@@ -238,6 +406,10 @@ struct LocationDetailPhotoRefreshTests {
     private func signedURL(timestamp: Int64) -> String {
         "https://images.example.test/photo.jpg?ik-s=test-signature&ik-t=\(timestamp)"
     }
+}
+
+private enum RecoveryTestError: Error {
+    case refreshFailed
 }
 
 @MainActor

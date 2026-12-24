@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 23, 2026, 7:15 PM EST
+**Last updated:** December 23, 2026, 7:24 PM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -119,9 +119,11 @@ SwiftLint reported no errors in the changed Swift files; warnings remain.
 For an unconfirmed metadata PATCH following photo deletion, the detail screen
 now hides stale data and requires a matching authorized detail refresh before
 reopening its editor. This refresh reflects the server response at read time;
-it cannot prove that a timed-out write will not commit later. Cross-navigation
-and delayed-commit recovery still need verification. Users should recheck the
-result before further edits.
+it cannot prove that a timed-out write will not commit later. During the
+current app session, the save also requires a fresh detail read after
+navigation. Older reads cannot clear a newer uncertain edit or overwrite a
+newer recovery read. Recovery across app restarts and delayed commits still
+needs verification. Users should recheck the result before further edits.
 Remaining Phase 1 work includes completing field and clearing coverage,
 end-to-end conflict and uncertain-response testing, and cross-platform
 integration. Visibility policy fencing also requires a backend that enforces
