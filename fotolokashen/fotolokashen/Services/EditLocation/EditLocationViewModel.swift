@@ -687,3 +687,11 @@ extension EditLocationViewModel {
         }
     }
 }
+
+extension EditLocationViewModel {
+    var legacyIndoorOutdoor: String? {
+        guard let value = location.indoorOutdoor, !value.isEmpty,
+              !["indoor", "outdoor", "both"].contains(value) else { return nil }
+        return value
+    }
+}

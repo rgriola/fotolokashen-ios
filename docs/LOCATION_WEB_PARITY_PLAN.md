@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 24, 2026, 12:45 AM EST
+**Last updated:** December 24, 2026, 1:00 AM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -46,7 +46,7 @@ The iOS notes describe current implementation, not completed parity.
 | Production date | Optional / optional | If set | Calendar day `YYYY-MM-DD`; clear with null. iOS already models calendar dates. |
 | Production notes | Optional / optional | If set | Max 2,000; empty text or null clears. iOS edits it but does not collect it on create. |
 | Tags | Optional / optional | If present | Max 20, each 1–25 UTF-16 units; web control rejects exact duplicates and permits ASCII letters, numbers, whitespace and hyphens. `[]` clears. iOS edit matches these rules; create still needs a control. |
-| Environment | Optional / optional | If set | `indoor`, `outdoor`, `both` or null; iOS supports editing, not creation. |
+| Environment | Optional / optional | If set | `indoor`, `outdoor`, `both` or null; iOS supports editing, not creation. The editor displays and preserves an unchanged unsupported legacy value, including when a user reselects it. |
 | Contact person | Optional / optional | If authorized | Max 100; empty text or null clears. iOS detail supports it, forms do not. |
 | Contact phone | Optional / optional | If authorized; callable on web | Text, max 50; empty text or null clears. iOS detail supports it, forms do not. |
 | Permit required | Optional / optional | Yes/no when present | Boolean; `false` must be preserved. iOS detail currently only shows yes; forms need controls. |
@@ -140,6 +140,9 @@ represent optional favorite and permanent flags without dropping `false`;
 creation controls and additional field wiring remain Phase 2 work.
 The existing iOS tag editor matches web character, duplicate and trimming
 rules for changed tags. It preserves untouched legacy tags on unrelated edits.
+The environment picker retains the original unsupported value as an option;
+only an explicit canonical selection or clear changes it. Focused simulator
+tests cover the request behavior; visual UI and live integration remain unverified.
 Public-profile photo responses now retain photo captions through read-only
 detail loading and refresh. Location captions remain separate.
 Public and friends feed models retain the server's omitted, null or object
