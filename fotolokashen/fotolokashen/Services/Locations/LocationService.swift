@@ -19,10 +19,14 @@ final class LocationService {
     
     // MARK: - Properties
     
-    private let apiClient = APIClient.shared
+    private let apiClient: APIClient
     private let photoUploadService = PhotoUploadService()
     private let config = ConfigLoader.shared
     private let geocodingService = GeocodingService.shared
+
+    init(apiClient: APIClient = .shared) {
+        self.apiClient = apiClient
+    }
     
     // MARK: - Geocoding (delegates to GeocodingService)
     

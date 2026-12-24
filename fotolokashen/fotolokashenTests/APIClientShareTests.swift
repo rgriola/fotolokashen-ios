@@ -2,6 +2,105 @@
 import XCTest
 
 extension APIClientTests {
+    func testVisibilityConflictAndTimeoutLockEditorWithoutRetryOrPhotoDeletion() async throws {
+        for failure in ["conflict", "timeout"] {
+            URLProtocolStub.reset()
+            if failure == "conflict" {
+                URLProtocolStub.stub(
+                    json: #"{"error":"Visibility changed","code":"VISIBILITY_CONFLICT"}"#,
+                    statusCode: 409
+                )
+            } else {
+                URLProtocolStub.stubError(URLError(.timedOut))
+            }
+
+            let location = Location(
+                id: 101, name: "Spot", address: "Street", latitude: 1, longitude: 2,
+                type: "OTHER", createdAt: "2026-01-01T00:00:00Z",
+                photosCount: nil, thumbnailUrl: nil, userSaveId: 201,
+                visibility: .following, visibilityVersion: 7
+            )
+            let repository = LocationRepository(locationService: LocationService(apiClient: client))
+            repository.locations = [location]
+            var deletedPhotos: [Int] = []
+            let edit = EditLocationViewModel(location: location, saveOperations: .init(
+                policy: { _ in .followers },
+                update: { await repository.updateLocation($0, request: $1) },
+                deletePhoto: { id, _ in deletedPhotos.append(id); return true },
+                refresh: { _ in XCTFail("No refresh should run during the failed save"); return nil },
+                updateError: { repository.errorMessage }
+            ))
+            await edit.loadVisibilityPolicy()
+            edit.visibility = .private
+            edit.markPhotoForDeletion(9)
+            let prepared = try XCTUnwrap(edit.beginSave(), failure)
+
+            let result = await edit.saveChanges(prepared)
+
+            XCTAssertNil(result, failure)
+            XCTAssertNotNil(edit.errorMessage, failure)
+            XCTAssertTrue(edit.requiresFreshVisibilitySelection, failure)
+            XCTAssertFalse(edit.canEdit, failure)
+            XCTAssertFalse(edit.canSave, failure)
+            XCTAssertTrue(repository.requiresVisibilityConfirmation(for: location), failure)
+            XCTAssertNil(repository.effectiveVisibility(for: location), failure)
+            XCTAssertEqual(deletedPhotos, [], failure)
+            XCTAssertEqual(URLProtocolStub.requestCount, 1, failure)
+            XCTAssertEqual(URLProtocolStub.lastRequest?.httpMethod, "PATCH", failure)
+            XCTAssertEqual(URLProtocolStub.lastRequest?.url?.path, "/api/locations/101", failure)
+            try assertVersionedVisibilityBody(failure)
+
+            let repeated = await edit.saveChanges(prepared)
+            XCTAssertNil(repeated, failure)
+            XCTAssertNil(edit.beginSave(), failure)
+            XCTAssertEqual(URLProtocolStub.requestCount, 1, failure)
+        }
+    }
+
+    func testVisibilitySuccessConfirmsVersionThroughServiceAndRepository() async throws {
+        URLProtocolStub.stub(json: """
+        {"location":{"id":101,"name":"Spot","lat":1,"lng":2,"createdAt":"2026-01-01T00:00:00Z"},
+         "userSave":{"id":201,"userId":301,"locationId":101,"visibility":"private","visibilityVersion":8}}
+        """, statusCode: 200)
+        let location = Location(
+            id: 101, name: "Spot", address: "Street", latitude: 1, longitude: 2,
+            type: "OTHER", createdAt: "2026-01-01T00:00:00Z",
+            photosCount: nil, thumbnailUrl: nil, userSaveId: 201,
+            visibility: .following, visibilityVersion: 7
+        )
+        let repository = LocationRepository(locationService: LocationService(apiClient: client))
+        repository.locations = [location]
+        let edit = EditLocationViewModel(location: location, saveOperations: .init(
+            policy: { _ in .followers },
+            update: { await repository.updateLocation($0, request: $1) },
+            deletePhoto: { _, _ in XCTFail("No photo deletion was requested"); return false },
+            refresh: { _ in XCTFail("No photo refresh was requested"); return nil },
+            updateError: { repository.errorMessage }
+        ))
+        await edit.loadVisibilityPolicy()
+        edit.visibility = .private
+        let prepared = try XCTUnwrap(edit.beginSave())
+
+        let result = await edit.saveChanges(prepared)
+
+        XCTAssertEqual(result?.confirmedVisibility, .private)
+        XCTAssertEqual(result?.visibilityVersion, 8)
+        XCTAssertEqual(repository.locations.first?.confirmedVisibility, .private)
+        XCTAssertFalse(repository.requiresVisibilityConfirmation(for: location))
+        XCTAssertFalse(edit.visibilityNeedsConfirmation)
+        XCTAssertEqual(URLProtocolStub.requestCount, 1)
+        try assertVersionedVisibilityBody("success")
+    }
+
+    private func assertVersionedVisibilityBody(_ context: String) throws {
+        let body = try XCTUnwrap(URLProtocolStub.lastRequestBody, context)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(payload["visibility"] as? String, "private", context)
+        XCTAssertEqual(payload["expectedUserSaveId"] as? Int, 201, context)
+        XCTAssertEqual(payload["expectedVisibilityVersion"] as? Int, 7, context)
+        XCTAssertEqual(payload["expectedVisibilityPolicy"] as? String, "followers", context)
+    }
+
     func testVisibilityConflictIsReturnedWithoutAutomaticPatchRetry() async throws {
         URLProtocolStub.stub(
             json: #"{"error":"Visibility policy changed","code":"VISIBILITY_POLICY_CHANGED"}"#,
