@@ -256,6 +256,7 @@ nonisolated struct Location: Codable, Identifiable {
     private let productionDateValue: LocationProductionDate
     var productionDate: Date? { productionDateValue.value }
     let createdAt: String
+    let lastModifiedAt: String?
     var photos: [LocationPhoto]?
 
     // MARK: - Production Detail Fields
@@ -281,6 +282,8 @@ nonisolated struct Location: Codable, Identifiable {
 
     /// UserSave ID - used for delete/update operations (different from location id)
     var userSaveId: Int?
+    /// When this particular save was added to the user's collection.
+    var savedAt: String?
     /// User's custom color for this location
     var color: String?
     /// Whether the user has favorited this location
@@ -319,8 +322,8 @@ nonisolated struct Location: Codable, Identifiable {
         case bestTimeOfDay, contactPerson, contactPhone, operatingHours, permitCost, permitRequired, restrictions
         case id, placeId, name, address, lat, lng, type, notes, rating
         case productionDateValue = "productionDate"
-        case createdAt, photos, productionNotes, entryPoint, parking, access, indoorOutdoor, isPermanent, details, siteAssessment
-        case street, number, city, state, zipcode, userSaveId, color, isFavorite, personalRating, caption, tags
+        case createdAt, lastModifiedAt, photos, productionNotes, entryPoint, parking, access, indoorOutdoor, isPermanent, details, siteAssessment
+        case street, number, city, state, zipcode, userSaveId, savedAt, color, isFavorite, personalRating, caption, tags
         case visibility, visibilityVersion, groupId, creator
     }
 
@@ -358,7 +361,9 @@ nonisolated struct Location: Codable, Identifiable {
         visibility: LocationVisibility? = nil,
         visibilityVersion: Int? = nil,
         creator: Creator? = nil,
-        siteAssessment: SiteAssessmentAvailability = .unavailable
+        siteAssessment: SiteAssessmentAvailability = .unavailable,
+        lastModifiedAt: String? = nil,
+        savedAt: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -368,11 +373,13 @@ nonisolated struct Location: Codable, Identifiable {
         self.type = type
         self.placeId = placeId
         self.createdAt = createdAt
+        self.lastModifiedAt = lastModifiedAt
         self.photos = nil
         self.notes = nil
         self.rating = nil
         self.productionDateValue = LocationProductionDate(productionDate)
         self.userSaveId = userSaveId
+        self.savedAt = savedAt
         self.productionNotes = productionNotes
         self.entryPoint = entryPoint
         self.parking = parking
@@ -552,6 +559,7 @@ nonisolated struct UserSaveWithLocation: Codable {
     var unwrappedLocation: Location {
         var unwrapped = location
         unwrapped.userSaveId = id
+        unwrapped.savedAt = savedAt
         unwrapped.color = color
         unwrapped.isFavorite = isFavorite
         unwrapped.personalRating = personalRating
@@ -572,6 +580,7 @@ nonisolated struct LocationsResponse: Codable {
         locations.map { wrapper in
             var location = wrapper.location
             location.userSaveId = wrapper.id  // Preserve the UserSave ID for delete/update operations
+            location.savedAt = wrapper.savedAt
             location.color = wrapper.color
             location.isFavorite = wrapper.isFavorite
             location.personalRating = wrapper.personalRating
@@ -724,11 +733,13 @@ nonisolated struct UserSaveResponse: Codable {
     var tags: [String]?
     var visibility: LocationVisibility? = nil
     var visibilityVersion: Int?
+    var savedAt: String?
 
     /// The per-save visibility is authoritative, including when it is absent.
     var unwrappedLocation: Location {
         var unwrapped = location
         unwrapped.userSaveId = id
+        unwrapped.savedAt = savedAt
         unwrapped.color = color
         unwrapped.isFavorite = isFavorite
         unwrapped.personalRating = personalRating
@@ -996,6 +1007,7 @@ nonisolated struct UpdateLocationResponse: Codable {
         var unwrapped = location
         if let userSave {
             unwrapped.userSaveId = userSave.id
+            unwrapped.savedAt = userSave.savedAt
             unwrapped.color = userSave.color
             unwrapped.isFavorite = userSave.isFavorite
             unwrapped.personalRating = userSave.personalRating

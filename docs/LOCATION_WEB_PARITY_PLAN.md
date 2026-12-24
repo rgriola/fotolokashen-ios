@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 23, 2026, 7:24 PM EST
+**Last updated:** December 23, 2026, 7:47 PM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -63,7 +63,7 @@ The iOS notes describe current implementation, not completed parity.
 | Operating hours | Optional / optional | If set | Max 500; iOS detail supports it, forms do not. |
 | Best time of day | Not in current forms | If set | Existing iOS detail supports it; preserve existing values. |
 | Shared contacts | Not in current forms | If returned and authorized | Name, role, email, phone and notes; do not infer availability from an absent or redacted response. |
-| Creator, dates and IDs | Not editable fields | Saved-by, created, modified, saved, location ID and place ID where returned | Inventory responses and avoid confusing location and save identifiers. |
+| Creator, dates and IDs | Not editable fields | Saved-by, created, modified, saved, location ID and place ID where returned | Owner models retain separate created, modified and per-save dates; detail UI and other response paths still need review. Avoid confusing location and save identifiers. |
 | Photos | Add on create; add, caption, choose primary and stage deletion on edit | Gallery, captions, metadata, primary indicator | Max 25. Web edit caption control allows 100 characters; iOS edit currently only stages deletion. API response metadata differs by read path. |
 | Visibility | Managed through sharing rather than shared web form | Badge when known | `public`, `private`, `following`; policy and version determine audience and concurrency. iOS supports edit but needs current policy confirmation. |
 
@@ -114,7 +114,7 @@ without a visibility change. The edit form no longer offers personal rating
 or location caption; stored values remain untouched. Legacy notes are read-only
 because the current location PATCH does not write them.
 
-The latest focused iOS contract, validation and save test run passed 64 tests.
+An earlier focused iOS contract, validation and save test run passed 64 tests.
 SwiftLint reported no errors in the changed Swift files; warnings remain.
 For an unconfirmed metadata PATCH following photo deletion, the detail screen
 now hides stale data and requires a matching authorized detail refresh before
@@ -124,6 +124,11 @@ current app session, the save also requires a fresh detail read after
 navigation. Older reads cannot clear a newer uncertain edit or overwrite a
 newer recovery read. Recovery across app restarts and delayed commits still
 needs verification. Users should recheck the result before further edits.
+Owner create, list, detail and update responses now retain the location's
+last-modified timestamp and the save's separate saved timestamp. Metadata-only
+updates and photo refreshes preserve the saved timestamp when it is omitted.
+Focused owner-date, request-encoding, visibility and recovery tests passed.
+Showing these dates in the detail UI remains Phase 5 work.
 Remaining Phase 1 work includes completing field and clearing coverage,
 end-to-end conflict and uncertain-response testing, and cross-platform
 integration. Visibility policy fencing also requires a backend that enforces

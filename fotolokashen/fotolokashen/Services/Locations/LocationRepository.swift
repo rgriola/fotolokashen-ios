@@ -479,6 +479,7 @@ extension LocationRepository {
         )
         result.visibility = resolved.visibility
         result.visibilityVersion = resolved.version
+        result.savedAt = refreshed.savedAt ?? storedLocations[index].savedAt
         result.color = storedLocations[index].color
         result.isFavorite = storedLocations[index].isFavorite
         result.personalRating = storedLocations[index].personalRating
@@ -573,6 +574,7 @@ extension LocationRepository {
         var target = location
         if target.userSaveId == nil { target.userSaveId = result.userSaveId }
         if !returnedSave {
+            result.savedAt = location.savedAt
             result.color = location.color
             result.isFavorite = location.isFavorite
             result.personalRating = location.personalRating
