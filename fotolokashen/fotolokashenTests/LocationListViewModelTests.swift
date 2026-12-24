@@ -118,6 +118,52 @@ final class LocationListViewModelTests: XCTestCase {
     }
 
     @MainActor
+    func testSocialSaveDateIsNotReportedAsLocationCreationDate() throws {
+        let social = makeSocialLocation(id: 10)
+        let friend = try XCTUnwrap(
+            LocationListViewModel.mergeLocations(own: [], friends: [social], public: []).first
+        )
+        let publicLocation = try XCTUnwrap(
+            LocationListViewModel.mergeLocations(own: [], friends: [], public: [social]).first
+        )
+        let expected = try XCTUnwrap(ISO8601DateFormatter().date(from: try XCTUnwrap(social.savedAt)))
+
+        for item in [friend, publicLocation] {
+            XCTAssertEqual(item.location.savedAt, social.savedAt)
+            XCTAssertNil(item.location.createdDate)
+            XCTAssertEqual(item.dateForSorting, expected)
+        }
+        let context = ReadOnlyLocationContext(socialLocation: social)
+        XCTAssertEqual(context.location.savedAt, social.savedAt)
+        XCTAssertNil(context.location.createdDate)
+    }
+
+    @MainActor
+    func testOwnSortingStillUsesCreationDateInsteadOfSaveDate() throws {
+        var location = makeLocation(id: 1)
+        location.savedAt = "2026-03-01T00:00:00Z"
+        let own = try XCTUnwrap(
+            LocationListViewModel.mergeLocations(own: [location], friends: [], public: []).first
+        )
+
+        XCTAssertEqual(own.dateForSorting, location.createdDate)
+        XCTAssertNotEqual(own.dateForSorting, location.savedDate)
+    }
+
+    @MainActor
+    func testMissingOrInvalidSocialSaveDateDoesNotInventSortDate() throws {
+        for field in ["", #","savedAt":"not-a-date""#] {
+            let json = #"{"id":10,"name":"Social","lat":40.7,"lng":-73.9\#(field)}"#
+            let social = try JSONDecoder().decode(MapSocialLocation.self, from: Data(json.utf8))
+            let item = try XCTUnwrap(
+                LocationListViewModel.mergeLocations(own: [], friends: [social], public: []).first
+            )
+            XCTAssertNil(item.location.createdDate)
+            XCTAssertNil(item.dateForSorting)
+        }
+    }
+
+    @MainActor
     func testSocialAssessmentProjectionPreservesOmissionNullAndAuthorizedObject() throws {
         let cases: [(String, SiteAssessmentAvailability)] = [
             ("", .unavailable),

@@ -421,7 +421,7 @@ nonisolated struct Location: Codable, Identifiable {
             longitude: socialLocation.lng,
             type: socialLocation.type ?? "OTHER",
             placeId: socialLocation.placeId,
-            createdAt: socialLocation.savedAt ?? "",
+            createdAt: "",
             photosCount: nil,
             thumbnailUrl: nil,
             city: socialLocation.city,
@@ -432,7 +432,8 @@ nonisolated struct Location: Codable, Identifiable {
             creator: socialLocation.user.map {
                 Creator(id: $0.id, username: $0.username, email: nil, firstName: $0.firstName, lastName: $0.lastName)
             },
-            siteAssessment: socialLocation.siteAssessment
+            siteAssessment: socialLocation.siteAssessment,
+            savedAt: socialLocation.savedAt
         )
     }
 
@@ -470,13 +471,22 @@ nonisolated struct Location: Codable, Identifiable {
 
     /// Created date, accepting API timestamps with or without fractional seconds.
     var createdDate: Date? {
+        Self.parseTimestamp(createdAt)
+    }
+
+    /// Date this location was saved, separate from the location's creation date.
+    var savedDate: Date? {
+        savedAt.flatMap(Self.parseTimestamp)
+    }
+
+    private static func parseTimestamp(_ value: String) -> Date? {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: createdAt) {
+        if let date = formatter.date(from: value) {
             return date
         }
         formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: createdAt)
+        return formatter.date(from: value)
     }
 }
 

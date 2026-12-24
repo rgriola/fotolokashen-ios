@@ -19,6 +19,10 @@ struct LocationWithSource: Identifiable, Equatable {
 
     var id: Int { location.id }
 
+    var dateForSorting: Date? {
+        source == .own ? location.createdDate : location.savedDate
+    }
+
     static func == (lhs: LocationWithSource, rhs: LocationWithSource) -> Bool {
         lhs.id == rhs.id && lhs.source == rhs.source
     }

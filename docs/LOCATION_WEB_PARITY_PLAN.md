@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 23, 2026, 10:08 PM EST
+**Last updated:** December 23, 2026, 11:09 PM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -141,6 +141,8 @@ Public and friends feed models retain the server's omitted, null or object
 assessment projection through read-only navigation. A null response is not
 proof of authorization, and assessment display still requires fresh access
 verification.
+Social-location projections retain the per-save timestamp without treating it
+as the location's creation date; existing list ordering is unchanged.
 Remaining Phase 1 work includes completing field and clearing coverage,
 end-to-end conflict and uncertain-response testing, and cross-platform
 integration. Visibility policy fencing also requires a backend that enforces
@@ -159,6 +161,9 @@ Do not treat model support as completed UI parity.
       never replay an uncertain privacy change automatically.
 - [ ] Add focused encoding, decoding and form-state tests for boundary and
       round-trip behavior, including gated and redacted assessment data.
+- [ ] Before Phase 1 ends, re-enable the iOS `codeql.yml` workflow and restore
+      the CodeQL code-scanning rule in the `protect main` ruleset. Its previous
+      thresholds were errors for alerts and high or higher for security alerts.
 
 **Exit:** Contract tests cover every in-scope field and clearing semantics;
 cross-platform round trips are verified once UI and integration phases are ready.

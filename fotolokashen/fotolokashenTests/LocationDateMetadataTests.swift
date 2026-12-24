@@ -46,6 +46,20 @@ nonisolated final class LocationDateMetadataTests: XCTestCase {
     }
 
     @MainActor
+    func testProfileSocialSaveDateRemainsSeparateFromUnknownCreationDate() throws {
+        let json = """
+        {"id":7,"savedAt":"2026-02-01T10:00:00.123Z",
+         "location":{"id":1,"name":"Spot","lat":1,"lng":2}}
+        """
+        let social = try JSONDecoder().decode(SocialLocation.self, from: Data(json.utf8))
+        let context = ReadOnlyLocationContext(socialLocation: social, ownerUsername: "owner", ownerDisplayName: "Owner")
+
+        XCTAssertEqual(context.location.savedAt, social.savedAt)
+        XCTAssertNotNil(context.location.savedDate)
+        XCTAssertNil(context.location.createdDate)
+    }
+
+    @MainActor
     func testPhotoRefreshPreservesSaveDateWhenResponseOmitsIt() throws {
         var original = Location(
             id: 1, name: "Spot", address: "Street", latitude: 1, longitude: 2,
