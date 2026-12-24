@@ -371,7 +371,7 @@ struct EditLocationView: View {
             if !viewModel.parsedTags.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(viewModel.parsedTags, id: \.self) { tag in
+                        ForEach(Array(viewModel.parsedTags.enumerated()), id: \.offset) { _, tag in
                             Text(tag)
                                 .font(.caption)
                                 .padding(.horizontal, 10)
