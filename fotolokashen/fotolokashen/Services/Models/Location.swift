@@ -703,6 +703,8 @@ nonisolated struct CreateLocationRequest: Codable {
     var permitCost: Double?
     var restrictions: String?
     var tags: [String]?
+    var isFavorite: Bool?
+    var isPermanent: Bool?
     var siteAssessment: SiteAssessment?
 
     private enum CodingKeys: String, CodingKey {
@@ -711,7 +713,8 @@ nonisolated struct CreateLocationRequest: Codable {
         case longitude = "lng"
         case type, notes, rating, productionDate, details, street, city, state, zipcode, number
         case productionNotes, entryPoint, parking, access, indoorOutdoor, operatingHours
-        case contactPerson, contactPhone, permitRequired, permitCost, restrictions, tags, siteAssessment
+        case contactPerson, contactPhone, permitRequired, permitCost, restrictions, tags
+        case isFavorite, isPermanent, siteAssessment
     }
 }
 

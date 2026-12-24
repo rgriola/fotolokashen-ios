@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 23, 2026, 7:47 PM EST
+**Last updated:** December 23, 2026, 7:54 PM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -129,6 +129,10 @@ last-modified timestamp and the save's separate saved timestamp. Metadata-only
 updates and photo refreshes preserve the saved timestamp when it is omitted.
 Focused owner-date, request-encoding, visibility and recovery tests passed.
 Showing these dates in the detail UI remains Phase 5 work.
+Photo-first creation sends the geocoded street name and street number as
+separate fields, matching the web contract. The create request can also
+represent optional favorite and permanent flags without dropping `false`;
+creation controls and additional field wiring remain Phase 2 work.
 Remaining Phase 1 work includes completing field and clearing coverage,
 end-to-end conflict and uncertain-response testing, and cross-platform
 integration. Visibility policy fencing also requires a backend that enforces
