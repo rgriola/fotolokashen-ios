@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 23, 2026, 1:05 PM EST
+**Last updated:** December 23, 2026, 7:15 PM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -116,6 +116,12 @@ because the current location PATCH does not write them.
 
 The latest focused iOS contract, validation and save test run passed 64 tests.
 SwiftLint reported no errors in the changed Swift files; warnings remain.
+For an unconfirmed metadata PATCH following photo deletion, the detail screen
+now hides stale data and requires a matching authorized detail refresh before
+reopening its editor. This refresh reflects the server response at read time;
+it cannot prove that a timed-out write will not commit later. Cross-navigation
+and delayed-commit recovery still need verification. Users should recheck the
+result before further edits.
 Remaining Phase 1 work includes completing field and clearing coverage,
 end-to-end conflict and uncertain-response testing, and cross-platform
 integration. Visibility policy fencing also requires a backend that enforces

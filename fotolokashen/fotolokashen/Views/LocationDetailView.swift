@@ -287,7 +287,12 @@ struct LocationDetailView: View {
                     viewModel.markVisibilityUnconfirmed(updated: updated)
                 },
                 onSavePartiallyCompleted: { confirmed in
-                    let generation = viewModel.recordEdited(confirmed)
+                    let generation: UInt64
+                    if let confirmed {
+                        generation = viewModel.recordEdited(confirmed)
+                    } else {
+                        generation = viewModel.recordUnconfirmedEdit()
+                    }
                     // The PATCH predates deletion; show no cached photos while reloading.
                     viewModel.photos = []
                     viewModel.isLoadingPhotos = true

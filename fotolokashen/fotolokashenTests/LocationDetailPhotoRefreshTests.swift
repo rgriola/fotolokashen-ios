@@ -55,6 +55,62 @@ struct LocationDetailPhotoRefreshTests {
         #expect(viewModel.hasVerifiedSavedLocationAccess)
     }
 
+    @Test("An uncertain edit hides stale data until a matching fresh detail is read")
+    @MainActor
+    func uncertainEditRequiresFreshDetail() throws {
+        let original = makeLocation(id: 743, saveID: 903)
+        let repository = LocationRepository()
+        repository.locations = [original]
+        let viewModel = LocationDetailViewModel(location: original, mode: .owner, repository: repository)
+        let staleDetails = UserSaveWithLocation(
+            id: 903, userId: 301, locationId: 743, location: original,
+            savedAt: nil, color: nil, isFavorite: nil, personalRating: nil,
+            caption: nil, tags: nil, visibility: .public
+        )
+        let initialRequest = try #require(viewModel.beginUserSaveDetailsRequest())
+        #expect(viewModel.completeUserSaveDetails(staleDetails, for: initialRequest))
+        #expect(viewModel.hasVerifiedSavedLocationAccess)
+        let staleRequest = try #require(viewModel.beginUserSaveDetailsRequest())
+        viewModel.photos = [makeDetailPhoto(id: 1, timestamp: 4_102_444_800)]
+        viewModel.recordUnconfirmedEdit()
+
+        #expect(!viewModel.hasVerifiedSavedLocationAccess)
+        #expect(viewModel.photos.isEmpty)
+        #expect(!viewModel.completeUserSaveDetails(staleDetails, for: staleRequest))
+
+        let failedRequest = try #require(viewModel.beginUserSaveDetailsRequest())
+        #expect(viewModel.completeUserSaveDetails(nil, for: failedRequest))
+        #expect(!viewModel.hasVerifiedSavedLocationAccess)
+
+        let mismatchRequest = try #require(viewModel.beginUserSaveDetailsRequest())
+        let mismatch = UserSaveWithLocation(
+            id: 904, userId: 301, locationId: 743, location: original,
+            savedAt: nil, color: nil, isFavorite: nil, personalRating: nil,
+            caption: nil, tags: nil, visibility: .public
+        )
+        #expect(viewModel.completeUserSaveDetails(mismatch, for: mismatchRequest))
+        #expect(!viewModel.hasVerifiedSavedLocationAccess)
+
+        let refreshed = Location(
+            id: 743, name: "Updated location", address: "1 Test Way",
+            latitude: 40.7, longitude: -73.9, type: "BROLL",
+            createdAt: "2026-12-03T00:00:00Z", photosCount: nil,
+            thumbnailUrl: nil, userSaveId: 903
+        )
+        let freshDetails = UserSaveWithLocation(
+            id: 903, userId: 301, locationId: 743, location: refreshed,
+            savedAt: nil, color: nil, isFavorite: nil, personalRating: nil,
+            caption: nil, tags: ["updated"], visibility: .public
+        )
+        let freshRequest = try #require(viewModel.beginUserSaveDetailsRequest())
+        #expect(viewModel.completeUserSaveDetails(freshDetails, for: freshRequest))
+        #expect(viewModel.hasVerifiedSavedLocationAccess)
+        #expect(viewModel.currentLocation.name == "Updated location")
+        #expect(viewModel.currentLocation.tags == ["updated"])
+        #expect(repository.locations.first?.name == "Updated location")
+        #expect(repository.locations.first?.tags == ["updated"])
+    }
+
     @Test("Owner refresh fetches the requested location and replaces expired signed URLs")
     @MainActor
     func ownerRefreshReplacesExpiredPhotoURLs() async {
