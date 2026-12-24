@@ -4,6 +4,10 @@ import Observation
 import OSLog
 import UIKit
 
+private nonisolated struct SiteAssessmentAvailabilityResponse: Decodable {
+    let siteAssessmentEnabled: Bool
+}
+
 /// Service for managing locations (CRUD operations)
 @Observable
 @MainActor
@@ -148,6 +152,17 @@ final class LocationService {
     }
 
     // MARK: - Fetch Locations
+
+    /// Checks the global feature gate, not permission to read or edit a specific location.
+    func fetchSiteAssessmentAvailability() async throws -> Bool {
+        do {
+            let response: SiteAssessmentAvailabilityResponse = try await apiClient.get("/api/locations?limit=1")
+            return response.siteAssessmentEnabled
+        } catch {
+            Log.locations.error("Assessment availability check failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
+            throw error
+        }
+    }
     
     /// Fetch a single location by UserSave ID
     func fetchLocation(userSaveId: Int) async throws -> Location {

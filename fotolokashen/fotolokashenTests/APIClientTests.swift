@@ -337,6 +337,48 @@ final class APIClientTests: XCTestCase {
 }
 
 extension APIClientTests {
+    func testAssessmentAvailabilityUsesFreshAuthenticatedFeatureGate() async throws {
+        let service = LocationService(apiClient: client)
+        URLProtocolStub.stub(json: #"{"siteAssessmentEnabled":false,"locations":[]}"#, statusCode: 200)
+        let disabled = try await service.fetchSiteAssessmentAvailability()
+        XCTAssertFalse(disabled)
+
+        URLProtocolStub.stub(json: #"{"siteAssessmentEnabled":true,"locations":[]}"#, statusCode: 200)
+        let enabled = try await service.fetchSiteAssessmentAvailability()
+        XCTAssertTrue(enabled)
+        XCTAssertEqual(URLProtocolStub.requestCount, 2)
+        let request = try XCTUnwrap(URLProtocolStub.lastRequest)
+        XCTAssertEqual(request.url?.absoluteString, "https://test.fotolokashen.com/api/locations?limit=1")
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-access-token")
+        XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache, no-store")
+    }
+
+    func testAssessmentAvailabilityDoesNotTreatInvalidOrFailedResponsesAsDisabled() async {
+        let service = LocationService(apiClient: client)
+        for json in [#"{}"#, #"{"siteAssessmentEnabled":null}"#, #"{"siteAssessmentEnabled":"true"}"#] {
+            URLProtocolStub.stub(json: json, statusCode: 200)
+            do {
+                _ = try await service.fetchSiteAssessmentAvailability()
+                XCTFail("Expected invalid availability response to fail: \(json)")
+            } catch APIError.decodingFailed {
+                continue
+            } catch {
+                XCTFail("Expected decoding failure, got \(error)")
+            }
+        }
+        URLProtocolStub.stub(json: "{}", statusCode: 403)
+        do {
+            _ = try await service.fetchSiteAssessmentAvailability()
+            XCTFail("Expected authorization failure")
+        } catch APIError.forbidden {
+            // A denied request is not a disabled feature.
+        } catch {
+            XCTFail("Expected forbidden error, got \(error)")
+        }
+    }
+
     func testSecurePhotoUploadMaps429RetryAfterHeader() async {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [URLProtocolStub.self]

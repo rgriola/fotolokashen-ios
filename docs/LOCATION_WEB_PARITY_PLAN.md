@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 24, 2026, 12:24 AM EST
+**Last updated:** December 24, 2026, 12:33 AM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -156,6 +156,11 @@ requires the server's full projection; a preview alone never authorizes a pin.
 Because the endpoint may return a preview for an expired credential as well as
 a restricted viewer, a preview does not prove which account was authorized.
 The share sheet still shows only preview fields; full detail parity is Phase 6.
+iOS can now check the web's global site-assessment feature gate using an
+authenticated, uncached request. Missing or invalid flags and request errors
+remain errors, not a confirmed disabled state. This gate alone does not grant
+access to a particular location; assessment UI and per-location authorization
+remain future work.
 Remaining Phase 1 work includes completing field and clearing coverage,
 end-to-end conflict and uncertain-response testing, and cross-platform
 integration. Visibility policy fencing also requires a backend that enforces
