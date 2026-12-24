@@ -337,6 +337,134 @@ final class APIClientTests: XCTestCase {
 }
 
 extension APIClientTests {
+    func testSavedAssessmentAccessUsesRequiredFreshProjection() async throws {
+        URLProtocolStub.stub(json: """
+        {"siteAssessment":{"lighting":"Morning","power":null,"facilities":null,"camera":null,
+         "parking":null,"lodging":null,"access":null,"entryPoint":null,"operatingHours":null},
+         "contactPerson":"Manager","contactPhone":null,"entryPoint":"North gate","parking":null,
+         "access":"Walk-in","operatingHours":null}
+        """, statusCode: 200)
+
+        let result = try await LocationService(apiClient: client).fetchSiteAssessmentAccess(
+            locationID: 42, source: .saved
+        )
+        guard case .saved(let snapshot) = result else { return XCTFail("Expected saved projection") }
+        XCTAssertEqual(snapshot.siteAssessment?.lighting, "Morning")
+        XCTAssertNil(snapshot.siteAssessment?.power)
+        XCTAssertEqual(snapshot.contactPerson, "Manager")
+        XCTAssertNil(snapshot.contactPhone)
+        XCTAssertEqual(snapshot.entryPoint, "North gate")
+        XCTAssertEqual(snapshot.access, "Walk-in")
+        let request = try XCTUnwrap(URLProtocolStub.lastRequest)
+        XCTAssertEqual(request.url?.absoluteString,
+                       "https://test.fotolokashen.com/api/locations/42/assessment-access?source=user")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-access-token")
+        XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache, no-store")
+    }
+
+    func testSocialAssessmentAccessKeepsNullUnconfirmedAndIgnoresContactFields() async throws {
+        let service = LocationService(apiClient: client)
+        let cases: [(SiteAssessmentSource, String)] = [
+            (.publicLocation(saverID: 17), "public"),
+            (.friend(saverID: 23), "friend")
+        ]
+        for (source, sourceName) in cases {
+            URLProtocolStub.stub(json: #"{"siteAssessment":null,"contactPerson":"not social data"}"#, statusCode: 200)
+            let result = try await service.fetchSiteAssessmentAccess(locationID: 42, source: source)
+            guard case .social(let snapshot) = result else { return XCTFail("Expected social projection") }
+            XCTAssertNil(snapshot.siteAssessment)
+            XCTAssertEqual(Mirror(reflecting: snapshot).children.compactMap(\.label), ["siteAssessment"])
+            let query = try XCTUnwrap(URLProtocolStub.lastRequest?.url?.query)
+            XCTAssertEqual(query, "source=\(sourceName)&saver=\(sourceName == "public" ? 17 : 23)")
+        }
+    }
+
+    func testAssessmentAccessRejectsInvalidResponsesAndDeniedRequests() async {
+        let service = LocationService(apiClient: client)
+        for json in [#"{}"#, #"{"siteAssessment":{}}"#, #"{"siteAssessment":false}"#] {
+            URLProtocolStub.stub(json: json, statusCode: 200)
+            do {
+                _ = try await service.fetchSiteAssessmentAccess(locationID: 42, source: .friend(saverID: 23))
+                XCTFail("Expected invalid assessment response to fail: \(json)")
+            } catch APIError.decodingFailed {
+                continue
+            } catch {
+                XCTFail("Expected decoding failure, got \(error)")
+            }
+        }
+        URLProtocolStub.stub(json: #"{"siteAssessment":null}"#, statusCode: 200)
+        do {
+            _ = try await service.fetchSiteAssessmentAccess(locationID: 42, source: .saved)
+            XCTFail("Expected missing saved fields to fail")
+        } catch APIError.decodingFailed {
+        } catch {
+            XCTFail("Expected decoding failure, got \(error)")
+        }
+        URLProtocolStub.stub(json: "{}", statusCode: 404)
+        do {
+            _ = try await service.fetchSiteAssessmentAccess(locationID: 42, source: .saved)
+            XCTFail("Expected access check failure")
+        } catch APIError.notFound {
+        } catch {
+            XCTFail("Expected not-found error, got \(error)")
+        }
+    }
+
+    func testAssessmentAccessRejectsInvalidIdentifiersWithoutRequesting() async {
+        let service = LocationService(apiClient: client)
+        for id in [0, -1, Int(Int32.max) + 1] {
+            do {
+                _ = try await service.fetchSiteAssessmentAccess(locationID: id, source: .saved)
+                XCTFail("Expected invalid location identifier")
+            } catch SiteAssessmentAccessError.invalidLocationID {
+            } catch {
+                XCTFail("Unexpected error: \(error)")
+            }
+            do {
+                _ = try await service.fetchSiteAssessmentAccess(locationID: 42, source: .publicLocation(saverID: id))
+                XCTFail("Expected invalid saver identifier")
+            } catch SiteAssessmentAccessError.invalidSaverID {
+            } catch {
+                XCTFail("Unexpected error: \(error)")
+            }
+        }
+        XCTAssertEqual(URLProtocolStub.requestCount, 0)
+    }
+
+    func testAssessmentAccessDiscardsResponseWhenConsentChangesInFlight() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DelayedShareProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let service = LocationService(apiClient: APIClient(
+            session: session, baseURL: baseURL, accessTokenProvider: { "test-access-token" }
+        ))
+        let initialCount = DelayedShareProtocol.count
+        let task = Task {
+            try await service.fetchSiteAssessmentAccess(locationID: 42, source: .friend(saverID: 23))
+        }
+        for _ in 0..<200 where DelayedShareProtocol.count == initialCount {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard DelayedShareProtocol.count > initialCount else {
+            DelayedShareProtocol.release()
+            task.cancel()
+            return XCTFail("Assessment request did not start")
+        }
+        tokenRefresher.consentDenied = true
+        defer { tokenRefresher.consentDenied = false }
+        DelayedShareProtocol.release()
+        do {
+            _ = try await task.value
+            XCTFail("Expected stale response to be discarded")
+        } catch is CancellationError {
+        } catch LegalConsentError.unavailable {
+        } catch {
+            XCTFail("Expected consent or cancellation error, got \(error)")
+        }
+    }
+
     func testAssessmentAvailabilityUsesFreshAuthenticatedFeatureGate() async throws {
         let service = LocationService(apiClient: client)
         URLProtocolStub.stub(json: #"{"siteAssessmentEnabled":false,"locations":[]}"#, statusCode: 200)

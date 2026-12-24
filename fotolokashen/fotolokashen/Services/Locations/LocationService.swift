@@ -8,6 +8,84 @@ private nonisolated struct SiteAssessmentAvailabilityResponse: Decodable {
     let siteAssessmentEnabled: Bool
 }
 
+/// Social saver IDs are user IDs, not user-save IDs.
+nonisolated enum SiteAssessmentSource: Sendable {
+    case saved
+    case publicLocation(saverID: Int)
+    case friend(saverID: Int)
+}
+
+nonisolated enum SiteAssessmentAccessError: LocalizedError {
+    case invalidLocationID
+    case invalidSaverID
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidLocationID: "Invalid location identifier."
+        case .invalidSaverID: "Invalid location saver identifier."
+        }
+    }
+}
+
+/// A null assessment may be absent or redacted; it does not prove access.
+/// Snapshots are read projections, not change-only PATCH bodies.
+nonisolated struct SocialAssessmentSnapshot: Decodable, Sendable {
+    let siteAssessment: SiteAssessment?
+
+    private enum CodingKeys: String, CodingKey { case siteAssessment }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        siteAssessment = try container.decode(ValidatedSiteAssessment?.self, forKey: .siteAssessment)?.value
+    }
+}
+
+nonisolated struct SavedAssessmentSnapshot: Decodable, Sendable {
+    let siteAssessment: SiteAssessment?
+    let contactPerson: String?
+    let contactPhone: String?
+    let entryPoint: String?
+    let parking: String?
+    let access: String?
+    let operatingHours: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case siteAssessment, contactPerson, contactPhone, entryPoint, parking, access, operatingHours
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        siteAssessment = try container.decode(ValidatedSiteAssessment?.self, forKey: .siteAssessment)?.value
+        contactPerson = try container.decode(String?.self, forKey: .contactPerson)
+        contactPhone = try container.decode(String?.self, forKey: .contactPhone)
+        entryPoint = try container.decode(String?.self, forKey: .entryPoint)
+        parking = try container.decode(String?.self, forKey: .parking)
+        access = try container.decode(String?.self, forKey: .access)
+        operatingHours = try container.decode(String?.self, forKey: .operatingHours)
+    }
+}
+
+nonisolated enum SiteAssessmentAccessSnapshot: Sendable {
+    case saved(SavedAssessmentSnapshot)
+    case social(SocialAssessmentSnapshot)
+}
+
+private nonisolated struct ValidatedSiteAssessment: Decodable {
+    let value: SiteAssessment
+
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case lighting, power, facilities, camera, parking, lodging, access, entryPoint, operatingHours
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        for key in CodingKeys.allCases {
+            _ = try container.decode(String?.self, forKey: key)
+        }
+        value = try SiteAssessment(from: decoder)
+    }
+}
+
 /// Service for managing locations (CRUD operations)
 @Observable
 @MainActor
@@ -160,6 +238,49 @@ final class LocationService {
             return response.siteAssessmentEnabled
         } catch {
             Log.locations.error("Assessment availability check failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
+            throw error
+        }
+    }
+
+    /// Fetches a fresh projection; consumers must invalidate it when access or the session changes.
+    func fetchSiteAssessmentAccess(
+        locationID: Int,
+        source: SiteAssessmentSource
+    ) async throws -> SiteAssessmentAccessSnapshot {
+        guard (1...Int(Int32.max)).contains(locationID) else {
+            throw SiteAssessmentAccessError.invalidLocationID
+        }
+        let query: String
+        switch source {
+        case .saved:
+            query = "source=user"
+        case .publicLocation(let saverID), .friend(let saverID):
+            guard (1...Int(Int32.max)).contains(saverID) else {
+                throw SiteAssessmentAccessError.invalidSaverID
+            }
+            if case .publicLocation = source {
+                query = "source=public&saver=\(saverID)"
+            } else {
+                query = "source=friend&saver=\(saverID)"
+            }
+        }
+        let path = "/api/locations/\(locationID)/assessment-access?\(query)"
+        let context = APIClient.currentRequestContext()
+        do {
+            let result: SiteAssessmentAccessSnapshot
+            switch source {
+            case .saved:
+                let snapshot: SavedAssessmentSnapshot = try await apiClient.get(path)
+                result = .saved(snapshot)
+            case .publicLocation, .friend:
+                let snapshot: SocialAssessmentSnapshot = try await apiClient.get(path)
+                result = .social(snapshot)
+            }
+            try Task.checkCancellation()
+            guard APIClient.protectedWorkAllowed(context) else { throw CancellationError() }
+            return result
+        } catch {
+            Log.locations.error("Assessment access check failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
             throw error
         }
     }
