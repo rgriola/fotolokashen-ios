@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 23, 2026, 11:09 PM EST
+**Last updated:** December 23, 2026, 11:11 PM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -143,6 +143,9 @@ proof of authorization, and assessment display still requires fresh access
 verification.
 Social-location projections retain the per-save timestamp without treating it
 as the location's creation date; existing list ordering is unchanged.
+Public and friends feed models retain their different photo projections
+without inventing IDs for public-feed photos. Display and authorized signed-URL
+refresh remain future work.
 Remaining Phase 1 work includes completing field and clearing coverage,
 end-to-end conflict and uncertain-response testing, and cross-platform
 integration. Visibility policy fencing also requires a backend that enforces

@@ -203,6 +203,46 @@ final class LocationListViewModelTests: XCTestCase {
     }
 
     @MainActor
+    func testSocialFeedPhotoShapesSurviveDecodingAndListProjection() throws {
+        let json = """
+        {"locations":[
+          {"id":10,"name":"Friend","lat":40.7,"lng":-73.9,
+           "photos":[{"id":42,"imagekitFilePath":"/friend.jpg","isPrimary":false,
+             "sizes":{"thumbnail":"https://images.example.test/friend.jpg?ik-s=test&ik-t=4102444800"}}]},
+          {"id":11,"name":"Public","lat":40.7,"lng":-73.9,
+           "photos":[{"imagekitFilePath":"/public.jpg",
+             "sizes":{"card":"https://images.example.test/public.jpg?ik-s=test&ik-t=4102444800"}}]},
+          {"id":12,"name":"No photos","lat":40.7,"lng":-73.9,"photos":[]},
+          {"id":13,"name":"Photos omitted","lat":40.7,"lng":-73.9}
+        ]}
+        """
+        let response = try JSONDecoder().decode(MapSocialLocationsResponse.self, from: Data(json.utf8))
+        let friend = try XCTUnwrap(response.locations.first)
+        let publicLocation = response.locations[1]
+        let friendPhoto = try XCTUnwrap(friend.photos?.first)
+        let publicPhoto = try XCTUnwrap(publicLocation.photos?.first)
+
+        XCTAssertEqual(friendPhoto.id, 42)
+        XCTAssertEqual(friendPhoto.isPrimary, false)
+        XCTAssertEqual(friendPhoto.sizes?.thumbnail, "https://images.example.test/friend.jpg?ik-s=test&ik-t=4102444800")
+        XCTAssertNil(publicPhoto.id)
+        XCTAssertNil(publicPhoto.isPrimary)
+        XCTAssertEqual(publicPhoto.imagekitFilePath, "/public.jpg")
+        XCTAssertEqual(publicPhoto.sizes?.card, "https://images.example.test/public.jpg?ik-s=test&ik-t=4102444800")
+        XCTAssertEqual(response.locations[2].photos?.count, 0)
+        XCTAssertNil(response.locations[3].photos)
+
+        let items = LocationListViewModel.mergeLocations(own: [], friends: [friend], public: [publicLocation])
+        XCTAssertEqual(items.first?.socialLocation?.photos?.first?.id, 42)
+        XCTAssertEqual(items.last?.socialLocation?.photos?.first?.imagekitFilePath, "/public.jpg")
+    }
+
+    func testSocialFeedRejectsPhotoWithoutFilePath() {
+        let json = #"{"locations":[{"id":10,"name":"Spot","lat":1,"lng":2,"photos":[{"id":42}]}]}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(MapSocialLocationsResponse.self, from: Data(json.utf8)))
+    }
+
+    @MainActor
     func testOwnSourcedLocationHasNoSocialLocation() {
         let result = LocationListViewModel.mergeLocations(own: [makeLocation(id: 1)], friends: [], public: [])
 

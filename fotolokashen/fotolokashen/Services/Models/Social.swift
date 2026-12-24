@@ -352,6 +352,14 @@ extension SocialLocationDetail: Codable {
     }
 }
 
+/// Public feed photos omit identity and primary status; friends feed photos include them.
+nonisolated struct SocialFeedPhoto: Codable {
+    let id: Int?
+    let imagekitFilePath: String
+    let isPrimary: Bool?
+    let sizes: PhotoSizes?
+}
+
 /// A public/friends location with user info (from /api/v1/locations/public or /friends)
 nonisolated struct MapSocialLocation: Codable, Identifiable, Equatable, Hashable {
     let id: Int
@@ -370,6 +378,7 @@ nonisolated struct MapSocialLocation: Codable, Identifiable, Equatable, Hashable
     let user: SocialLocationUser?
     var visibility: LocationVisibility? = nil
     var siteAssessment: SiteAssessmentAvailability = .unavailable
+    var photos: [SocialFeedPhoto]?
 
     /// Coordinate for map display
     var latitude: Double { lat }
