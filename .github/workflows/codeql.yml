@@ -1,0 +1,59 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main, feature/ios-location-web-parity]
+  pull_request:
+    branches: [main, feature/ios-location-web-parity]
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze Swift
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify Xcode 26
+        shell: bash
+        run: |
+          echo "DEVELOPER_DIR: ${DEVELOPER_DIR:-<default>}"
+          if ! version="$(xcodebuild -version)"; then
+            echo "::error::Failed to determine the selected Xcode version"
+            exit 1
+          fi
+          printf '%s\n' "$version"
+          first_line="${version%%$'\n'*}"
+          if [[ ! "$first_line" =~ ^Xcode[[:space:]]+26([.]|$) ]]; then
+            echo "::error::Xcode 26 is required"
+            exit 1
+          fi
+      - name: Prepare nonproduction configuration
+        run: bash .github/scripts/prepare-ios-ci.sh
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: swift
+          build-mode: manual
+      - name: Build Swift for analysis
+        run: |
+          xcodebuild build \
+            -project fotolokashen/Fotolokashen.xcodeproj \
+            -scheme fotolokashen \
+            -destination 'generic/platform=iOS Simulator' \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            'BACKEND_BASE_URL=https://ci.invalid' \
+            GOOGLE_MAPS_API_KEY=CI_PLACEHOLDER
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
