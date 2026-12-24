@@ -489,6 +489,7 @@ nonisolated struct LocationPhoto: Codable, Equatable, Hashable {
     let url: String?
     let thumbnailUrl: String?
     let sizes: PhotoSizes?
+    let caption: String?
 
     init(
         id: Int,
@@ -496,7 +497,8 @@ nonisolated struct LocationPhoto: Codable, Equatable, Hashable {
         isPrimary: Bool?,
         url: String? = nil,
         thumbnailUrl: String? = nil,
-        sizes: PhotoSizes? = nil
+        sizes: PhotoSizes? = nil,
+        caption: String? = nil
     ) {
         self.id = id
         self.imagekitFilePath = imagekitFilePath
@@ -504,10 +506,11 @@ nonisolated struct LocationPhoto: Codable, Equatable, Hashable {
         self.sizes = sizes
         self.url = url
         self.thumbnailUrl = thumbnailUrl
+        self.caption = caption
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, imagekitFilePath, isPrimary, url, thumbnailUrl, sizes
+        case id, imagekitFilePath, isPrimary, url, thumbnailUrl, sizes, caption
     }
 
     var thumbnailURL: URL? {
