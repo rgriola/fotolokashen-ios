@@ -135,8 +135,22 @@ final class LocationService {
         photoLocation: CLLocation?,
         photoExif: EXIFMetadata? = nil,
         details: String? = nil,          // Location details (free-text from iOS form)
-        productionDate: Date? = nil      // Optional production/filming date
-    ) async throws -> Location {
+        productionDate: Date? = nil,     // Optional production/filming date
+        productionNotes: String? = nil,
+        tags: [String]? = nil,
+        indoorOutdoor: String? = "outdoor",
+        parking: String? = nil,
+        entryPoint: String? = nil,
+        access: String? = nil,
+        operatingHours: String? = nil,
+        contactPerson: String? = nil,
+        contactPhone: String? = nil,
+        permitRequired: Bool? = nil,
+        permitCost: Double? = nil,
+        restrictions: String? = nil,
+        siteAssessment: SiteAssessment? = nil,
+        siteAssessmentEnabled: Bool = false
+    ) async throws -> (location: Location, photoUploadFailed: Bool) {
         isLoading = true
         
         do {
@@ -152,7 +166,21 @@ final class LocationService {
                 longitude: longitude,
                 geocodedAddress: geocodedAddress,
                 details: details,
-                productionDate: productionDate
+                productionDate: productionDate,
+                productionNotes: productionNotes,
+                tags: tags,
+                indoorOutdoor: indoorOutdoor,
+                parking: parking,
+                entryPoint: entryPoint,
+                access: access,
+                operatingHours: operatingHours,
+                contactPerson: contactPerson,
+                contactPhone: contactPhone,
+                permitRequired: permitRequired,
+                permitCost: permitCost,
+                restrictions: restrictions,
+                siteAssessment: siteAssessment,
+                siteAssessmentEnabled: siteAssessmentEnabled
             )
             
             let response: CreateLocationResponse = try await apiClient.post(
@@ -168,6 +196,7 @@ final class LocationService {
             #endif
             
             // Step 2: Upload photo to the location
+            var photoUploadFailed = false
             do {
                 _ = try await photoUploadService.uploadPhoto(
                     image: photo,
@@ -181,16 +210,22 @@ final class LocationService {
                 Log.debug("Photo uploaded", logger: Log.photos)
                 #endif
                 
-                // Step 3: Fetch the updated location using UserSave ID to get the photo data
-                location = try await fetchLocation(userSaveId: userSaveId)
             } catch {
-                // Photo upload failed, but location was created
+                photoUploadFailed = true
                 Log.photos.error("Location created but photo upload failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
-                // Continue anyway - location exists
+            }
+
+            if !photoUploadFailed {
+                // A failed refresh does not mean that the photo upload failed.
+                do {
+                    location = try await fetchLocation(userSaveId: userSaveId)
+                } catch {
+                    Log.locations.error("Created location refresh failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
+                }
             }
 
             isLoading = false
-            return location
+            return (location, photoUploadFailed)
             
         } catch {
             isLoading = false
@@ -208,9 +243,23 @@ final class LocationService {
         longitude: Double,
         geocodedAddress: GeocodedAddress,
         details: String?,
-        productionDate: Date?
+        productionDate: Date?,
+        productionNotes: String? = nil,
+        tags: [String]? = nil,
+        indoorOutdoor: String? = "outdoor",
+        parking: String? = nil,
+        entryPoint: String? = nil,
+        access: String? = nil,
+        operatingHours: String? = nil,
+        contactPerson: String? = nil,
+        contactPhone: String? = nil,
+        permitRequired: Bool? = nil,
+        permitCost: Double? = nil,
+        restrictions: String? = nil,
+        siteAssessment: SiteAssessment? = nil,
+        siteAssessmentEnabled: Bool = false
     ) -> CreateLocationRequest {
-        CreateLocationRequest(
+        var request = CreateLocationRequest(
             placeId: geocodedAddress.placeId,
             name: name,
             address: geocodedAddress.formattedAddress,
@@ -227,6 +276,27 @@ final class LocationService {
             zipcode: geocodedAddress.zipcode,
             number: geocodedAddress.streetNumber
         )
+        request.productionNotes = productionNotes
+        let optionalText: (String?) -> String? = { value in
+            guard let value,
+                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return nil
+            }
+            return value
+        }
+        request.tags = tags?.isEmpty == true ? nil : tags
+        request.indoorOutdoor = indoorOutdoor
+        request.parking = optionalText(parking)
+        request.entryPoint = optionalText(entryPoint)
+        request.access = optionalText(access)
+        request.operatingHours = optionalText(operatingHours)
+        request.contactPerson = optionalText(contactPerson)
+        request.contactPhone = optionalText(contactPhone)
+        request.permitRequired = permitRequired
+        request.permitCost = permitCost
+        request.restrictions = optionalText(restrictions)
+        request.siteAssessment = siteAssessmentEnabled ? siteAssessment : nil
+        return request
     }
 
     // MARK: - Fetch Locations
