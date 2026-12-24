@@ -5,6 +5,7 @@ import XCTest
 final class ShareMapFlowTests: XCTestCase {
     private var client: APIClient!
     private let baseURL = URL(string: "https://test.fotolokashen.com")!
+    private let tokenRefresher = TestTokenRefresher()
 
     override func setUp() async throws {
         try await super.setUp()
@@ -16,22 +17,29 @@ final class ShareMapFlowTests: XCTestCase {
             baseURL: baseURL,
             accessTokenProvider: { "test-access-token" }
         )
+        APIClient.setTokenRefresher(tokenRefresher)
     }
 
     override func tearDown() async throws {
         URLProtocolStub.reset()
+        APIClient.setTokenRefresher(nil)
         client = nil
         try await super.tearDown()
     }
 
-    func testSharedMapRevalidatesAnonymouslyAfterDismissalAndSignIn() async throws {
+    func testSharedMapRevalidatesWithCurrentAccountAfterDismissalAndSignIn() async throws {
         URLProtocolStub.stub(
-            json: #"{"share":{"name":"Pier","lat":40.123,"lng":-73.4,"photos":[],"expiresAt":"2099-12-09T12:00:00Z","locationId":99,"visibility":"PRIVATE"}}"#,
+            json: #"{"share":{"view":"preview","name":"Pier","photos":[],"expiresAt":"2099-12-09T12:00:00Z"}}"#,
             statusCode: 200
         )
         let service = LocationShareService(client: client)
         // Initial share presentation and map navigation are separate resolutions.
         _ = try await service.resolve(token: "abc_token")
+        XCTAssertNil(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Authorization"))
+        URLProtocolStub.stub(
+            json: #"{"share":{"view":"full","name":"Pier","lat":40.123,"lng":-73.4,"photos":[],"expiresAt":"2099-12-09T12:00:00Z"}}"#,
+            statusCode: 200
+        )
         let flow = ShareMapFlow()
         flow.begin(token: "abc_token")
         let id = try XCTUnwrap(flow.intent?.id)
@@ -42,7 +50,8 @@ final class ShareMapFlowTests: XCTestCase {
         XCTAssertEqual(URLProtocolStub.requestCount, 1)
         await flow.resolve(id: id, service: service, sessionIsCurrent: { true })
         XCTAssertEqual(URLProtocolStub.requestCount, 2)
-        XCTAssertNil(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertEqual(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Authorization"), "Bearer test-access-token")
+        XCTAssertNil(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Cookie"))
         XCTAssertEqual(URLProtocolStub.lastRequest?.url?.path, "/api/share/abc_token")
         XCTAssertEqual(flow.pin?.latitude, 40.123)
         XCTAssertEqual(flow.pin?.longitude, -73.4)
@@ -65,7 +74,7 @@ final class ShareMapFlowTests: XCTestCase {
         XCTAssertNil(flow.intent)
 
         URLProtocolStub.stub(
-            json: #"{"share":{"name":"Invalid","lat":91,"lng":0,"photos":[],"expiresAt":"2099-12-09T12:00:00Z"}}"#,
+            json: #"{"share":{"view":"full","name":"Invalid","lat":91,"lng":0,"photos":[],"expiresAt":"2099-12-09T12:00:00Z"}}"#,
             statusCode: 200
         )
         flow.begin(token: "invalid")
@@ -81,7 +90,7 @@ final class ShareMapFlowTests: XCTestCase {
         let service = LocationShareService(client: client)
         for expiry in ["later", "2000-01-01T00:00:00Z"] {
             URLProtocolStub.stub(
-                json: #"{"share":{"name":"Pier","lat":40,"lng":-73,"photos":[],"expiresAt":"\#(expiry)"}}"#,
+                json: #"{"share":{"view":"full","name":"Pier","lat":40,"lng":-73,"photos":[],"expiresAt":"\#(expiry)"}}"#,
                 statusCode: 200
             )
             flow.begin(token: "expiry")
@@ -91,6 +100,7 @@ final class ShareMapFlowTests: XCTestCase {
             XCTAssertEqual(flow.failure, .unavailable)
             XCTAssertNil(flow.intent)
         }
+
     }
 
     func testSharedMapIntentReplacementAndCancellation() async throws {
@@ -126,7 +136,9 @@ final class ShareMapFlowTests: XCTestCase {
         config.protocolClasses = [DelayedShareProtocol.self]
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        let service = LocationShareService(client: APIClient(session: session, baseURL: baseURL))
+        let service = LocationShareService(client: APIClient(
+            session: session, baseURL: baseURL, accessTokenProvider: { "test-access-token" }
+        ))
 
         for scenario in 0..<3 {
             let flow = ShareMapFlow()
@@ -208,7 +220,7 @@ final class ShareMapFlowTests: XCTestCase {
             flow.sheetDidDismiss()
             let count = URLProtocolStub.requestCount
             await flow.resolve(id: try XCTUnwrap(flow.intent?.id), service: service, sessionIsCurrent: { true })
-            XCTAssertEqual(URLProtocolStub.requestCount, count + 1)
+            XCTAssertEqual(URLProtocolStub.requestCount, count + (status == 401 ? 2 : 1))
             XCTAssertEqual(flow.failure, .connectionOrServer)
             XCTAssertNil(flow.pin)
             XCTAssertNil(flow.intent)
@@ -265,7 +277,9 @@ final class ShareMapFlowTests: XCTestCase {
         config.protocolClasses = [DelayedShareProtocol.self]
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        let service = LocationShareService(client: APIClient(session: session, baseURL: baseURL))
+        let service = LocationShareService(client: APIClient(
+            session: session, baseURL: baseURL, accessTokenProvider: { "test-access-token" }
+        ))
 
         for (token, replaceIntent) in [("error_404", true), ("error_503", false)] {
             let flow = ShareMapFlow()
@@ -299,5 +313,45 @@ final class ShareMapFlowTests: XCTestCase {
             XCTAssertEqual(flow.intent?.token, replaceIntent ? "replacement" : token)
             flow.cancel()
         }
+    }
+}
+
+extension ShareMapFlowTests {
+    func testAuthenticatedPreviewDoesNotCreateMapPinEvenWithExtraCoordinates() async throws {
+        URLProtocolStub.stub(
+            json: #"{"share":{"view":"preview","name":"Pier","lat":40,"lng":-73,"photos":[],"expiresAt":"2099-12-09T12:00:00Z"}}"#,
+            statusCode: 200
+        )
+        let flow = ShareMapFlow()
+        flow.begin(token: "preview")
+        flow.sheetDidDismiss()
+
+        await flow.resolve(
+            id: try XCTUnwrap(flow.intent?.id),
+            service: LocationShareService(client: client),
+            sessionIsCurrent: { true }
+        )
+
+        XCTAssertNil(flow.pin)
+        XCTAssertNil(flow.intent)
+        XCTAssertEqual(flow.failure, .restricted)
+        XCTAssertEqual(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Authorization"), "Bearer test-access-token")
+    }
+
+    func testMapResolutionDoesNotRequestWhenConsentIsUnavailable() async throws {
+        tokenRefresher.consentDenied = true
+        defer { tokenRefresher.consentDenied = false }
+        let flow = ShareMapFlow()
+        flow.begin(token: "consent")
+        flow.sheetDidDismiss()
+
+        await flow.resolve(
+            id: try XCTUnwrap(flow.intent?.id),
+            service: LocationShareService(client: client),
+            sessionIsCurrent: { true }
+        )
+
+        XCTAssertNil(flow.pin)
+        XCTAssertEqual(URLProtocolStub.requestCount, 0)
     }
 }

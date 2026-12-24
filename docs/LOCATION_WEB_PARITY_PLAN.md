@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 23, 2026, 11:24 PM EST
+**Last updated:** December 24, 2026, 12:24 AM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -150,6 +150,12 @@ Visibility success, conflict and timeout tests now exercise the editor, reposito
 service and HTTP client together using stubbed transport responses. They verify
 that a failed audience change remains unconfirmed and is not replayed or
 followed by photo deletion. A live cross-platform integration test is still needed.
+Share resolution now accepts the web's coordinate-free anonymous preview.
+Map navigation performs a separate, authenticated, no-cache resolution and
+requires the server's full projection; a preview alone never authorizes a pin.
+Because the endpoint may return a preview for an expired credential as well as
+a restricted viewer, a preview does not prove which account was authorized.
+The share sheet still shows only preview fields; full detail parity is Phase 6.
 Remaining Phase 1 work includes completing field and clearing coverage,
 end-to-end conflict and uncertain-response testing, and cross-platform
 integration. Visibility policy fencing also requires a backend that enforces
