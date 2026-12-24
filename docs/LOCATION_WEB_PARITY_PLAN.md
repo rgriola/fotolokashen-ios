@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 24, 2026, 12:33 AM EST
+**Last updated:** December 24, 2026, 12:39 AM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -161,6 +161,14 @@ authenticated, uncached request. Missing or invalid flags and request errors
 remain errors, not a confirmed disabled state. This gate alone does not grant
 access to a particular location; assessment UI and per-location authorization
 remain future work.
+The per-location assessment access endpoint now has strict saved and social
+response contracts, authenticated fresh reads, identifier validation, and
+in-flight session/consent checks. A null assessment remains ambiguous and
+social projections do not retain contact fields. This transport is not yet
+connected to the UI; future consumers must invalidate snapshots when access or
+the current session changes. Social saver identifiers are user IDs, not save
+IDs. Construct change-only assessment PATCH bodies instead of replaying a read
+snapshot.
 Remaining Phase 1 work includes completing field and clearing coverage,
 end-to-end conflict and uncertain-response testing, and cross-platform
 integration. Visibility policy fencing also requires a backend that enforces
