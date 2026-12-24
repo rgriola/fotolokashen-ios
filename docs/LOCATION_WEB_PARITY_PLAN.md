@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 23, 2026, 11:11 PM EST
+**Last updated:** December 23, 2026, 11:24 PM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -146,6 +146,10 @@ as the location's creation date; existing list ordering is unchanged.
 Public and friends feed models retain their different photo projections
 without inventing IDs for public-feed photos. Display and authorized signed-URL
 refresh remain future work.
+Visibility success, conflict and timeout tests now exercise the editor, repository,
+service and HTTP client together using stubbed transport responses. They verify
+that a failed audience change remains unconfirmed and is not replayed or
+followed by photo deletion. A live cross-platform integration test is still needed.
 Remaining Phase 1 work includes completing field and clearing coverage,
 end-to-end conflict and uncertain-response testing, and cross-platform
 integration. Visibility policy fencing also requires a backend that enforces
