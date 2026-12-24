@@ -369,6 +369,7 @@ nonisolated struct MapSocialLocation: Codable, Identifiable, Equatable, Hashable
     let savedAt: String?
     let user: SocialLocationUser?
     var visibility: LocationVisibility? = nil
+    var siteAssessment: SiteAssessmentAvailability = .unavailable
 
     /// Coordinate for map display
     var latitude: Double { lat }

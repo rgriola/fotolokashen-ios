@@ -118,6 +118,45 @@ final class LocationListViewModelTests: XCTestCase {
     }
 
     @MainActor
+    func testSocialAssessmentProjectionPreservesOmissionNullAndAuthorizedObject() throws {
+        let cases: [(String, SiteAssessmentAvailability)] = [
+            ("", .unavailable),
+            (#","siteAssessment":null"#, .empty),
+            (#","siteAssessment":{"lighting":"Morning"}"#, .available(SiteAssessment(lighting: "Morning")))
+        ]
+
+        for (field, expected) in cases {
+            let json = #"{"id":10,"name":"Social","lat":40.7,"lng":-73.9\#(field)}"#
+            let social = try JSONDecoder().decode(MapSocialLocation.self, from: Data(json.utf8))
+            let encoded = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: JSONEncoder().encode(social)) as? [String: Any]
+            )
+            let friend = try XCTUnwrap(
+                LocationListViewModel.mergeLocations(own: [], friends: [social], public: []).first
+            )
+            let publicLocation = try XCTUnwrap(
+                LocationListViewModel.mergeLocations(own: [], friends: [], public: [social]).first
+            )
+
+            XCTAssertEqual(social.siteAssessment, expected)
+            XCTAssertEqual(friend.location.siteAssessment, expected)
+            XCTAssertEqual(publicLocation.location.siteAssessment, expected)
+            XCTAssertEqual(ReadOnlyLocationContext(socialLocation: social).location.siteAssessment, expected)
+            switch expected {
+            case .unavailable: XCTAssertNil(encoded["siteAssessment"])
+            case .empty: XCTAssertTrue(encoded["siteAssessment"] is NSNull)
+            case .available:
+                XCTAssertEqual((encoded["siteAssessment"] as? [String: Any])?["lighting"] as? String, "Morning")
+            }
+        }
+    }
+
+    func testMalformedSocialAssessmentIsRejected() {
+        let json = #"{"id":10,"name":"Social","lat":40.7,"lng":-73.9,"siteAssessment":false}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(MapSocialLocation.self, from: Data(json.utf8)))
+    }
+
+    @MainActor
     func testOwnSourcedLocationHasNoSocialLocation() {
         let result = LocationListViewModel.mergeLocations(own: [makeLocation(id: 1)], friends: [], public: [])
 

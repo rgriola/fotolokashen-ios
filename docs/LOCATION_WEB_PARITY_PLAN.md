@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 23, 2026, 9:32 PM EST
+**Last updated:** December 23, 2026, 10:08 PM EST
 **Status:** Phase 1 in progress
 
 ## Goal and scope
@@ -137,6 +137,10 @@ The existing iOS tag editor matches web character, duplicate and trimming
 rules for changed tags. It preserves untouched legacy tags on unrelated edits.
 Public-profile photo responses now retain photo captions through read-only
 detail loading and refresh. Location captions remain separate.
+Public and friends feed models retain the server's omitted, null or object
+assessment projection through read-only navigation. A null response is not
+proof of authorization, and assessment display still requires fresh access
+verification.
 Remaining Phase 1 work includes completing field and clearing coverage,
 end-to-end conflict and uncertain-response testing, and cross-platform
 integration. Visibility policy fencing also requires a backend that enforces

@@ -431,7 +431,8 @@ nonisolated struct Location: Codable, Identifiable {
             visibility: socialLocation.visibility,
             creator: socialLocation.user.map {
                 Creator(id: $0.id, username: $0.username, email: nil, firstName: $0.firstName, lastName: $0.lastName)
-            }
+            },
+            siteAssessment: socialLocation.siteAssessment
         )
     }
 
