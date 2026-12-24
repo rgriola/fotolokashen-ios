@@ -329,6 +329,9 @@ struct EditLocationView: View {
 
             Picker("Indoor/Outdoor", selection: viewModel.editableBinding($viewModel.indoorOutdoor)) {
                 Text("Not Set").tag("")
+                if let legacyValue = viewModel.legacyIndoorOutdoor {
+                    Text("Current: \(legacyValue)").tag(legacyValue)
+                }
                 Text("Indoor").tag("indoor")
                 Text("Outdoor").tag("outdoor")
                 Text("Both").tag("both")

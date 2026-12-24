@@ -25,6 +25,7 @@ final class LocationViewModelTests: XCTestCase {
         entryPoint: String? = nil,
         parking: String? = nil,
         access: String? = nil,
+        indoorOutdoor: String? = nil,
         details: String? = nil,
         tags: [String]? = nil,
         isFavorite: Bool? = nil,
@@ -45,6 +46,7 @@ final class LocationViewModelTests: XCTestCase {
             entryPoint: entryPoint,
             parking: parking,
             access: access,
+            indoorOutdoor: indoorOutdoor,
             details: details
         )
         loc.tags = tags
@@ -186,6 +188,34 @@ final class LocationViewModelTests: XCTestCase {
         XCTAssertFalse(vm.hasProductionDate)
         XCTAssertEqual(vm.tagsText, "")
         XCTAssertTrue(vm.parsedTags.isEmpty)
+    }
+
+    @MainActor
+    func testLegacyEnvironmentRemainsSelectableAndIsOnlyWrittenWhenChanged() throws {
+        for legacy in ["OUTDOOR", "mixed"] {
+            let vm = EditLocationViewModel(location: makeLocation(indoorOutdoor: legacy))
+            XCTAssertEqual(vm.legacyIndoorOutdoor, legacy)
+            XCTAssertEqual(vm.indoorOutdoor, legacy)
+            XCTAssertFalse(vm.hasChanges)
+            vm.locationName = "Changed"
+            XCTAssertNil(vm.makeUpdateRequest().indoorOutdoor)
+
+            vm.indoorOutdoor = "outdoor"
+            XCTAssertEqual(vm.makeUpdateRequest().indoorOutdoor, "outdoor")
+            vm.indoorOutdoor = legacy
+            XCTAssertNil(vm.makeUpdateRequest().indoorOutdoor)
+
+            vm.indoorOutdoor = ""
+            let payload = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: JSONEncoder().encode(vm.makeUpdateRequest())) as? [String: Any]
+            )
+            XCTAssertTrue(payload["indoorOutdoor"] is NSNull)
+        }
+        for canonical in ["", "indoor", "outdoor", "both"] {
+            let vm = EditLocationViewModel(location: makeLocation(indoorOutdoor: canonical))
+            XCTAssertNil(vm.legacyIndoorOutdoor)
+            XCTAssertFalse(vm.hasChanges)
+        }
     }
 
     // MARK: - EditLocationViewModel — parsedTags
