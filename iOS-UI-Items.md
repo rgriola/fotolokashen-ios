@@ -16,4 +16,11 @@
 - Create a Acfull circle dev envrionment with Image Kit.
 - Use Demo accounts, photos and db. 
 - Implement ClamAV for back end photo scanning.
-- 
+- Web UI : Remove current Joyride have 1 step Welcome, Create your first Location
+
+>> Media 
+- Create Instructions, update policies on web
+
+>> CI/CD
+- Update CI workflow for github. 
+- Update CD workflow so only main commit/push/merge is pushed to Preview, no feature branches; maintain manual Promotion to Production.
