@@ -65,7 +65,11 @@ struct MapView: View {
                         }
                         hideHandoff()
                         selectedFriendLocation = socialLocation
-                        selectedReadOnlyContext = ReadOnlyLocationContext(socialLocation: socialLocation)
+                        selectedReadOnlyContext = ReadOnlyLocationContext(
+                            socialLocation: socialLocation,
+                            source: .friend,
+                            saverID: socialLocation.user?.id
+                        )
                     },
                     // Lift the Google logo above the bottom map controls.
                     bottomControlsInset: max(44, friendsControlSize, locationControlSize) + 24
@@ -252,7 +256,9 @@ struct MapView: View {
                 let context = ReadOnlyLocationContext(
                     socialLocation: verified,
                     ownerUsername: handoff.context.ownerUsername,
-                    ownerDisplayName: handoff.context.ownerDisplayName
+                    ownerDisplayName: handoff.context.ownerDisplayName,
+                    source: handoff.context.source,
+                    saverID: handoff.context.saverID
                 )
                 handoffPresented = true
                 selectedReadOnlyContext = context

@@ -598,7 +598,11 @@ private struct VerifiedSocialLocationDetail: View {
 
     var body: some View {
         if model.canShow(location, from: source) {
-            LocationDetailView(readOnlyContext: ReadOnlyLocationContext(socialLocation: location))
+            LocationDetailView(readOnlyContext: ReadOnlyLocationContext(
+                socialLocation: location,
+                source: source == .friend ? .friend : .publicLocation,
+                saverID: location.user?.id
+            ))
         } else {
             ContentUnavailableView(
                 "Location unavailable",

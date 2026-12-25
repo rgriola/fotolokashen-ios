@@ -670,7 +670,14 @@ extension Phase2VisibilityUncertaintyTests {
         // The generation guard is shared with owner mode; inline data keeps the positive control offline.
         let detail = LocationDetailViewModel(
             location: target,
-            mode: .readOnly(socialLocationId: nil, ownerUsername: "", ownerDisplayName: "Owner", inlinePhotos: [inlinePhoto]),
+            mode: .readOnly(
+                socialLocationId: nil,
+                ownerUsername: "",
+                ownerDisplayName: "Owner",
+                inlinePhotos: [inlinePhoto],
+                source: .friend,
+                saverID: nil
+            ),
             repository: LocationRepository()
         )
         var older = target

@@ -25,6 +25,9 @@ final class KeychainService {
     private var migrationVerified = false
 
     private init() {
+        #if DEBUG && PHASE5_ISOLATED_TESTS
+        fatalError("Shared Keychain is forbidden in the isolated test host")
+        #endif
         store = SecItemKeychainStore(service: Self.serviceName)
     }
 

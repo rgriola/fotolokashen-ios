@@ -320,6 +320,7 @@ final class LocationService {
         guard (1...Int(Int32.max)).contains(locationID) else {
             throw SiteAssessmentAccessError.invalidLocationID
         }
+
         let query: String
         switch source {
         case .saved:
@@ -353,6 +354,92 @@ final class LocationService {
             Log.locations.error("Assessment access check failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
             throw error
         }
+    }
+
+    /// Fetches currently authorized read-only fields. Public contacts and social assessment remain separate
+    /// server projections; neither is derived from the sparse feed model.
+    func fetchReadOnlyProjection(
+        locationID: Int,
+        saverID: Int?,
+        source: ReadOnlyLocationSource
+    ) async throws -> ReadOnlyLocationProjectionResponse {
+        guard (1...Int(Int32.max)).contains(locationID) else {
+            throw SiteAssessmentAccessError.invalidLocationID
+        }
+        let context = APIClient.currentRequestContext()
+        return try await Self.loadReadOnlyProjections(
+            saverID: saverID, source: source,
+            checkAllowed: {
+                try Task.checkCancellation()
+                guard APIClient.protectedWorkAllowed(context) else { throw CancellationError() }
+            },
+            loadPublic: {
+                let response: PublicLocationReadResponse = try await APIClient.$originatingRequestContext.withValue(context) {
+                    try await self.apiClient.get("/api/locations/public/\(locationID)")
+                }
+                return response.location
+            },
+            loadAssessment: { assessmentSource in
+                let snapshot = try await APIClient.$originatingRequestContext.withValue(context) {
+                    try await self.fetchSiteAssessmentAccess(locationID: locationID, source: assessmentSource)
+                }
+                guard case .social(let social) = snapshot else { throw APIError.invalidResponse }
+                return social.siteAssessment
+            }
+        )
+    }
+
+    /// A failure of either projection must not suppress the other. The
+    /// originating session is checked even when an endpoint throws.
+    static func loadReadOnlyProjections(
+        saverID: Int?,
+        source: ReadOnlyLocationSource,
+        checkAllowed: () throws -> Void,
+        loadPublic: () async throws -> PublicLocationReadProjection,
+        loadAssessment: (SiteAssessmentSource) async throws -> SiteAssessment?
+    ) async throws -> ReadOnlyLocationProjectionResponse {
+        try Task.checkCancellation()
+        try checkAllowed()
+        var publicLocation: PublicLocationReadProjection?
+        var publicStatus: ReadOnlyProjectionEndpointStatus = .available
+        do {
+            publicLocation = try await loadPublic()
+        } catch {
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { throw error }
+            try Task.checkCancellation()
+            Log.locations.error("Public location projection failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
+            try checkAllowed()
+            publicStatus = .failed
+        }
+        try Task.checkCancellation()
+        try checkAllowed()
+
+        var assessment: SiteAssessment?
+        var assessmentStatus: ReadOnlyProjectionEndpointStatus = .unavailable
+        if let saverID, (1...Int(Int32.max)).contains(saverID) {
+            let assessmentSource: SiteAssessmentSource = switch source {
+            case .publicLocation: .publicLocation(saverID: saverID)
+            case .friend: .friend(saverID: saverID)
+            }
+            do {
+                assessment = try await loadAssessment(assessmentSource)
+                assessmentStatus = .available
+            } catch {
+                if error is CancellationError || (error as? URLError)?.code == .cancelled { throw error }
+                try Task.checkCancellation()
+                Log.locations.error("Social assessment projection failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
+                try checkAllowed()
+                assessmentStatus = .failed
+            }
+        }
+        try Task.checkCancellation()
+        try checkAllowed()
+        return ReadOnlyLocationProjectionResponse(
+            publicLocation: publicLocation,
+            siteAssessment: assessment,
+            publicLocationStatus: publicStatus,
+            siteAssessmentStatus: assessmentStatus
+        )
     }
     
     /// Fetch a single location by UserSave ID

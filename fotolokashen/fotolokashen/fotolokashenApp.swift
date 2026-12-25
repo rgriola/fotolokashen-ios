@@ -21,6 +21,14 @@ enum LaunchTimer {
 }
 #endif
 
+#if DEBUG && PHASE5_ISOLATED_TESTS
+@main
+struct IsolatedTestHostApp: App {
+    var body: some Scene {
+        WindowGroup { Color.clear }
+    }
+}
+#else
 @main
 struct FotolokashenApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
@@ -72,6 +80,7 @@ struct FotolokashenApp: App {
         }
     }
 }
+#endif
 
 // MARK: - App Root View (iOS 17+ with SwiftData)
 
