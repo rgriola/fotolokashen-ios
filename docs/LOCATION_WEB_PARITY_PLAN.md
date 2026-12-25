@@ -1,7 +1,7 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 25, 2026, 9:55 AM EST
-**Status:** Phase 3 implementation is complete; device and web checks remain pending. Phase 4 photo-management code and focused tests are complete; live and device verification remain pending. Phase 5 owner-detail and supported public/follower projections, legacy Location Details restoration, and focused tel-action coverage are implemented; no full Phase 5 or manual verification is claimed. Friend-only contact details and shared-link full display remain unsupported/pending.
+**Last updated:** December 25, 2026, 2:11:38 PM EST
+**Status:** Phase 3 implementation is complete; device and cross-platform checks remain pending. Phase 4 photo-management code and focused tests are complete; live, device and cross-platform verification remain pending. Phase 5 owner-detail and supported public/follower projections, legacy Location Details restoration, and focused tel-action coverage are implemented; Phase 5 is not fully verified, and device/cross-platform checks remain pending. Friend-only contact details have no established contract. Phase 6 sharing code, review fixes and isolated simulator test coverage are implemented; live, manual, device and cross-platform acceptance remain pending.
 
 ## Goal and scope
 
@@ -309,10 +309,10 @@ cross-platform round trips are verified once UI and integration phases are ready
 - [x] Keep friend-only/follower-only records without contacts/detail endpoints;
       the friends feed itself carries only assessment. Nullable is not proof
       of permission.
-- [ ] Keep friend-only contact/detail fields and shared-link full display
-      pending. Friends-feed locations expose assessment only; no supported
-      friend-only contact endpoint is established. Shared-link full display
-      remains Phase 6 work and is not added here.
+- [ ] Keep friend-only contact/detail fields pending. Friends-feed locations
+      expose assessment only; no supported friend-only contact endpoint is
+      established. Shared-link full display is implemented in Phase 6; its live
+      and manual verification remains pending.
 - [x] Handle loading, empty and unavailable states, including web locations
       without photos.
 - [x] Remove retired personal-rating and location-caption presentation while
@@ -323,26 +323,72 @@ phone-action and metadata-presentation tests were added. Public/follower
 projections are kept separate from `Location`; they are cleared before refresh,
 on inactivity and on failure, and are not populated from sparse feed values.
 Validated tel actions remain actionable, while non-dialable values remain text.
-Friend-only contact/detail data and shared-link full display are not supported
-by the established iOS-readable contracts. Do not infer access from nullable
-assessment responses. Friend-only contacts remain Phase 5 pending, and shared-link
-full detail remains Phase 6; no full Phase 5 or manual verification is claimed.
+Friend-only contact/detail data are not supported by an established iOS-readable
+contract. Do not infer access from nullable assessment responses. Friend-only
+contacts remain Phase 5 pending; shared-link full display is implemented in
+Phase 6 but not live/manual verified. No full Phase 5 verification is claimed.
 
 **Exit:** Supported owner/public/follower projections implemented; manual
 verification remains pending. Friend-only contacts remain blocked on a
-supported contract; shared-link full display remains Phase 6 work.
+supported contract. Phase 6 shared-link implementation does not establish
+manual, device or cross-platform acceptance.
 
 ## Phase 6: Sharing
 
-- [ ] Match visibility guidance and create, share, list and revoke temporary links.
-- [ ] Decode current anonymous preview and authorized full responses; previews
-      must not require coordinates.
-- [ ] Handle private accounts/locations, expired or revoked links, rate limits,
-      access changes and signed-photo expiry.
+- [x] Implement visibility guidance and create, share, list and revoke
+      temporary links.
+- [x] Decode anonymous previews and authorized full responses; previews do not
+      require coordinates.
+- [x] Implement handling for private accounts/locations, revoked or expired
+      links, access changes, rate limits and signed-photo expiry.
+- [x] Revalidate active-link access and revocation on foreground/session/photo/
+      link-expiry refresh triggers. This is not continuous real-time checking.
+- [x] For share photos, honor the earlier of explicit photo expiry and `ik-t`.
+- [x] Keep the location caption decoded for compatibility without showing it;
+      photo captions remain the only captions presented. Do not fabricate a
+      photo caption from the location caption.
+- [x] Treat the current verified server listing as authoritative over tentative
+      links returned during creation. A failed create remains unverified until
+      a reload reconciles it.
+- [x] Distinguish unavailable/restricted links, eligible preview access and
+      server-authorized full access. An unavailable link exposes no protected
+      detail; a preview shows only preview fields; full detail requires
+      authorization.
+- [ ] Live end-to-end privacy, revocation, expiry, signed-photo and accessibility
+      checks remain pending. Simulator builds and isolated tests do not establish
+      manual, device or cross-platform acceptance.
 - [ ] Direct sharing to selected friends is out of scope while disabled on web.
 
-**Exit:** Links from either platform open correctly for permitted audiences and
-unavailable links do not expose protected details.
+**Review/test scope:** Location-caption decoding is covered at the model level.
+There is no dedicated automated view test for caption presentation, and no UI
+screenshot or UI test is claimed.
+
+**Expiry caveat:** The separate, existing non-share `SignedLocationPhotoURL`
+helper interprets `ik-t` as issue time plus one hour, while the web treats it as
+an absolute expiry. The share-specific path instead uses the earlier of explicit
+photo expiry and `ik-t`. Already-issued signed URLs cannot be recalled. If
+post-create verification fails and the created URL is lost, the user may need to
+reload or revoke the link.
+
+**Validation record (2026-12-25 14:02:22 EST; code/build/test evidence only):**
+The normal simulator Debug build passed. The focused sharing tests ran in
+isolated mode; `PHASE5_ISOLATED_TESTS` must be supplied to enable that isolation.
+The overlapping focused selectors reported 58 tests / 86 executions, zero
+failures and zero skips. No backend mutations or services were used. Targeted
+SwiftLint reported 26 warnings and zero serious issues. The build-phase SwiftLint
+invocation was sandbox-blocked, but a separate targeted SwiftLint command passed.
+These results do not claim live, manual, device or cross-platform verification.
+
+**Validation record (2026-12-25 14:11:15 EST; code/test/lint evidence only):**
+The focused isolated `PHASE5_ISOLATED_TESTS` suite's overlapping selectors
+reported 56 tests / 88 executions, zero failures and zero skips. Targeted
+SwiftLint reported 27 warnings and no serious violations. The build-phase lint
+was sandbox-skipped; separate targeted SwiftLint ran. No UI screenshot or
+dedicated presentation test was run. These results do not establish live,
+manual, device or cross-platform verification.
+
+**Exit:** Not complete until live and manual checks confirm links work for
+permitted audiences and unavailable links do not expose protected details.
 
 ## Phase 7: Verification
 
@@ -351,6 +397,8 @@ unavailable links do not expose protected details.
 - [ ] Exercise partial photo failures, signed URL expiry and share-link lifecycle.
 - [ ] Add focused contract and UI tests; verify VoiceOver, Dynamic Type and devices.
 - [ ] Finish a demo release checklist. Photo-optional map creation stays deferred.
+- [ ] Complete device and cross-platform checks for Phases 3, 4 and 5, plus live
+      Phase 6 privacy, revocation, expiry, signed-photo and accessibility checks.
 
 ## Dependencies and safeguards
 
@@ -358,3 +406,5 @@ Phase 1 precedes the form and display work. Phases 2 and 3 share form components
 photo management and detail follow, then sharing and end-to-end verification.
 Site-assessment rollout and privacy flags remain governed by the web backend;
 this work does not enable them. Do not delete stored retired-field values.
+Photo-optional map creation and a unified form remain deferred. Phase 5 friend-only
+contacts remain unsupported until a server contract is established.

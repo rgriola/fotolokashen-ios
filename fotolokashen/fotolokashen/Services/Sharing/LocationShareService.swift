@@ -171,12 +171,17 @@ nonisolated struct PublicSharedLocation: Decodable, Equatable, Sendable {
     let permitCost: Double?
     let restrictions: String?
     let productionDate: String?
+    let contactPerson: String?
+    let contactPhone: String?
+    let contacts: [PublicShareContact]
+    let siteAssessment: SiteAssessment?
 
-    // Deliberately separate from Location: public bearer access never decodes owner details.
+    // Preview fields are deliberately projected separately from authenticated details.
     private enum CodingKeys: String, CodingKey {
         case view, name, address, lat, lng, type, photos, expiresAt
         case details, caption, productionNotes, access, entryPoint, parking
         case bestTimeOfDay, indoorOutdoor, operatingHours, permitRequired, permitCost, restrictions, productionDate
+        case contactPerson, contactPhone, contacts, siteAssessment
     }
 
     init(from decoder: Decoder) throws {
@@ -208,6 +213,10 @@ nonisolated struct PublicSharedLocation: Decodable, Equatable, Sendable {
             permitCost = nil
             restrictions = nil
             productionDate = nil
+            contactPerson = nil
+            contactPhone = nil
+            contacts = []
+            siteAssessment = nil
             return
         }
         lat = try container.decode(Double.self, forKey: .lat)
@@ -221,11 +230,39 @@ nonisolated struct PublicSharedLocation: Decodable, Equatable, Sendable {
         bestTimeOfDay = try container.decodeIfPresent(String.self, forKey: .bestTimeOfDay)
         indoorOutdoor = try container.decodeIfPresent(String.self, forKey: .indoorOutdoor)
         operatingHours = try container.decodeIfPresent(String.self, forKey: .operatingHours)
-        permitRequired = try container.decodeIfPresent(Bool.self, forKey: .permitRequired)
-        permitCost = try? container.decode(Double.self, forKey: .permitCost)
+        permitRequired = try container.decode(Bool.self, forKey: .permitRequired)
+        permitCost = try container.decode(Double?.self, forKey: .permitCost)
         restrictions = try container.decodeIfPresent(String.self, forKey: .restrictions)
         productionDate = try container.decodeIfPresent(String.self, forKey: .productionDate)
+        contactPerson = try container.decode(String?.self, forKey: .contactPerson)
+        contactPhone = try container.decode(String?.self, forKey: .contactPhone)
+        contacts = try container.decode([PublicShareContact].self, forKey: .contacts)
+        siteAssessment = try container.decodeIfPresent(ShareAssessmentSnapshot.self, forKey: .siteAssessment)?.value
     }
+}
+
+private nonisolated struct ShareAssessmentSnapshot: Decodable {
+    let value: SiteAssessment
+
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case lighting, power, facilities, camera, parking, lodging, access, entryPoint, operatingHours
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        for key in CodingKeys.allCases {
+            _ = try container.decode(String?.self, forKey: key)
+        }
+        value = try SiteAssessment(from: decoder)
+    }
+}
+
+nonisolated struct PublicShareContact: Decodable, Equatable, Sendable {
+    let name: String
+    let role: String?
+    let email: String?
+    let phone: String?
+    let notes: String?
 }
 
 nonisolated struct PublicSharedPhoto: Decodable, Equatable, Sendable, Identifiable {

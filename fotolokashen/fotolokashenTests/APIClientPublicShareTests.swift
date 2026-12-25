@@ -2,9 +2,29 @@
 import XCTest
 
 extension APIClientTests {
+    #if DEBUG && PHASE5_ISOLATED_TESTS
+    func testIsolatedSessionsBlockUnstubbedRequests() async {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let isolatedClient = APIClient(session: session, baseURL: URL(string: "https://isolation.invalid")!)
+        for transient in [false, true] {
+            do {
+                let _: Echo = try await transient
+                    ? isolatedClient.getTransient("/api/share/fixture")
+                    : isolatedClient.get("/api/share/fixture", authenticated: false)
+                XCTFail("Unstubbed requests must not reach the network")
+            } catch let error as URLError {
+                XCTAssertEqual(error.code, .notConnectedToInternet)
+            } catch {
+                XCTFail("Expected an isolated network error")
+            }
+        }
+    }
+    #endif
+
     func testPublicShareResolutionUsesExactSafePayloadWithoutAuthentication() async throws {
         URLProtocolStub.stub(
-            json: #"{"share":{"view":"preview","name":"Pier","address":"101 Shore Road","productionNotes":"Bring a tripod","lat":40.123,"lng":-73.4,"type":"Beach","details":"private fixture","expiresAt":"2026-12-09T12:00:00Z","photos":[{"id":7,"url":"https://images.example.test/photo.jpg?exp=1","expiresAt":"2026-12-02T14:00:00Z","isPrimary":true}],"contactInfo":"private fixture","contactPerson":"private fixture","contactPhone":"private fixture","permitInfo":"private fixture","notes":"private fixture","locationId":99,"rating":5,"savedContacts":["private fixture"],"creator":{"name":"private fixture"},"location":{"id":42,"notes":"private fixture","creator":{"name":"private fixture"}},"user":{"name":"private fixture","phone":"private fixture"}}}"#,
+            json: #"{"share":{"view":"preview","name":"Pier","address":"101 Shore Road","productionNotes":"Bring a tripod","lat":40.123,"lng":-73.4,"type":"Beach","details":"private fixture","expiresAt":"2026-12-09T12:00:00Z","photos":[{"id":7,"url":"https://images.example.test/photo.jpg?exp=1","expiresAt":"2026-12-02T14:00:00Z","isPrimary":true}],"contactInfo":"private fixture","contactPerson":"private fixture","contactPhone":"private fixture","contacts":[{"name":"private fixture"}],"siteAssessment":{"lighting":"private fixture"},"permitInfo":"private fixture","notes":"private fixture","locationId":99,"rating":5,"savedContacts":["private fixture"],"creator":{"name":"private fixture"},"location":{"id":42,"notes":"private fixture","creator":{"name":"private fixture"}},"user":{"name":"private fixture","phone":"private fixture"}}}"#,
             statusCode: 200
         )
 
@@ -23,7 +43,7 @@ extension APIClientTests {
                 "view", "name", "address", "lat", "lng", "type", "photos", "expiresAt",
                 "details", "caption", "productionNotes", "access", "entryPoint", "parking",
                 "bestTimeOfDay", "indoorOutdoor", "operatingHours", "permitRequired", "permitCost",
-                "restrictions", "productionDate"
+                "restrictions", "productionDate", "contactPerson", "contactPhone", "contacts", "siteAssessment"
             ])
         )
         for value in [location.details, location.caption, location.access, location.entryPoint,
@@ -35,6 +55,10 @@ extension APIClientTests {
         XCTAssertNil(location.permitCost)
         XCTAssertNil(location.restrictions)
         XCTAssertNil(location.productionDate)
+        XCTAssertNil(location.contactPerson)
+        XCTAssertNil(location.contactPhone)
+        XCTAssertTrue(location.contacts.isEmpty)
+        XCTAssertNil(location.siteAssessment)
         XCTAssertEqual(location.photos, [
             PublicSharedPhoto(
                 id: 7,
@@ -69,7 +93,10 @@ extension APIClientTests {
               "bestTimeOfDay":"Golden hour","indoorOutdoor":"Outdoor","operatingHours":"Open all day",
               "permitRequired":false,"permitCost":0,"restrictions":"No drones",
               "productionDate":"2026-04-03",
-              "contactPerson":"private fixture","contactPhone":"private fixture",
+              "contactPerson":"Alex","contactPhone":"555-0100",
+              "contacts":[{"name":"Sam","role":"Manager","email":"sam@example.test","phone":"555-0101","notes":"Call first"}],
+              "siteAssessment":{"lighting":"Bright","power":null,"facilities":null,"camera":null,
+                "parking":null,"lodging":null,"access":null,"entryPoint":null,"operatingHours":null},
               "locationId":99,"rating":5,"savedContacts":["private fixture"],
               "creator":{"name":"private fixture"},
               "location":{"id":42,"name":"private fixture","rating":5,"creator":{"name":"private fixture"}},
@@ -88,6 +115,7 @@ extension APIClientTests {
         XCTAssertNil(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Cookie"))
         XCTAssertEqual(URLProtocolStub.lastRequest?.cachePolicy, .reloadIgnoringLocalCacheData)
         XCTAssertEqual(URLProtocolStub.lastRequest?.httpShouldHandleCookies, false)
+        XCTAssertEqual(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Cache-Control"), "no-cache, no-store")
         XCTAssertEqual(location.details, "Stone pier")
         XCTAssertEqual(location.caption, "Sunset spot")
         XCTAssertEqual(location.productionNotes, "Bring a tripod")
@@ -101,6 +129,11 @@ extension APIClientTests {
         XCTAssertEqual(location.permitCost, 0)
         XCTAssertEqual(location.restrictions, "No drones")
         XCTAssertEqual(location.productionDate, "2026-04-03")
+        XCTAssertEqual(location.contactPerson, "Alex")
+        XCTAssertEqual(location.contactPhone, "555-0100")
+        XCTAssertEqual(location.contacts.first?.name, "Sam")
+        XCTAssertEqual(location.contacts.first?.email, "sam@example.test")
+        XCTAssertEqual(location.siteAssessment?.lighting, "Bright")
     }
 
     func testPublicSharedPhotoStoresOnlyAllowlistedFields() throws {
@@ -120,15 +153,18 @@ extension APIClientTests {
         ))
     }
 
-    func testPublicShareResolutionIgnoresMalformedOptionalPermitCost() async throws {
+    func testPublicShareResolutionRejectsMalformedPermitCost() async {
         URLProtocolStub.stub(
-            json: #"{"share":{"view":"full","name":"Pier","lat":40,"lng":-73,"photos":[],"expiresAt":"expiry","permitCost":"unknown"}}"#,
+            json: #"{"share":{"view":"full","name":"Pier","lat":40,"lng":-73,"photos":[],"expiresAt":"expiry","permitRequired":false,"permitCost":"unknown","contactPerson":null,"contactPhone":null,"contacts":[]}}"#,
             statusCode: 200
         )
-
-        let location = try await LocationShareService(client: client).resolveForAuthenticatedViewer(token: "malformed_cost")
-
-        XCTAssertNil(location.permitCost)
+        do {
+            _ = try await LocationShareService(client: client).resolveForAuthenticatedViewer(token: "malformed_cost")
+            XCTFail("Malformed full projection must fail closed")
+        } catch APIError.decodingFailed {
+        } catch {
+            XCTFail("Expected decoding failure")
+        }
     }
 
     func testPublicShareExpiryIsRequiredAndMustBeAStringIndependentlyOfPhotoExpiry() async {
@@ -188,7 +224,7 @@ extension APIClientTests {
 
     func testAnonymousResolutionRejectsUnexpectedFullResponse() async {
         URLProtocolStub.stub(
-            json: #"{"share":{"view":"full","name":"Pier","lat":40,"lng":-73,"photos":[],"expiresAt":"expiry"}}"#,
+            json: #"{"share":{"view":"full","name":"Pier","lat":40,"lng":-73,"photos":[],"expiresAt":"expiry","permitRequired":false,"permitCost":null,"contactPerson":null,"contactPhone":null,"contacts":[]}}"#,
             statusCode: 200
         )
         do {
@@ -199,6 +235,26 @@ extension APIClientTests {
         } catch {
             XCTFail("Expected an invalid share response")
         }
+    }
+
+    func testViewerAccessIsDeterminedByEachFreshServerProjection() async throws {
+        let service = LocationShareService(client: client)
+        let full = #"{"share":{"view":"full","name":"Pier","lat":40,"lng":-73,"photos":[],"expiresAt":"2099-01-01T00:00:00Z","permitRequired":false,"permitCost":null,"contactPerson":"Alex","contactPhone":null,"contacts":[]}}"#
+        let preview = #"{"share":{"view":"preview","name":"Pier","lat":40,"lng":-73,"contactPerson":"Alex","contacts":[{"name":"Sam"}],"photos":[],"expiresAt":"2099-01-01T00:00:00Z"}}"#
+        URLProtocolStub.stub(json: full, statusCode: 200)
+        let authorized = try await service.resolveForAuthenticatedViewer(token: "access_change")
+        XCTAssertEqual(authorized.contactPerson, "Alex")
+        XCTAssertEqual(authorized.lat, 40)
+
+        URLProtocolStub.stub(json: preview, statusCode: 200)
+        let restricted = try await service.resolveForAuthenticatedViewer(token: "access_change")
+        XCTAssertEqual(restricted.view, .preview)
+        XCTAssertNil(restricted.lat)
+        XCTAssertNil(restricted.lng)
+        XCTAssertNil(restricted.contactPerson)
+        XCTAssertTrue(restricted.contacts.isEmpty)
+        XCTAssertEqual(URLProtocolStub.requestCount, 2)
+        XCTAssertEqual(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Authorization"), "Bearer test-access-token")
     }
 
     func testPreviewRejectsExtraOrNonPrimaryPhotos() async {
