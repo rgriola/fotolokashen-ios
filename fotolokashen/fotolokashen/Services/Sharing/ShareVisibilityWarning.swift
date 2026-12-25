@@ -4,7 +4,31 @@ import Foundation
 enum ShareVisibilityWarning {
 
     static let publicDisclosure =
-        "Links for public locations can be viewed without signing in. Links for following locations require sign-in and the applicable relationships. Private locations cannot be shared. A link lasts up to seven days."
+        "Link availability depends on the location's current visibility restrictions and creator privacy settings; even a nominally public location may be further restricted by a creator privacy ceiling. If a link is available to a viewer, the server may provide a preview. Full location details require an authenticated viewer authorized by the server; signing in alone does not guarantee access. For a following-restricted location, the applicable following relationship is required for the link to be available, not merely for full details. Private locations cannot be shared. A link lasts up to seven days. Photo URLs are signed for one hour. Access can change with location or account visibility."
+
+    static func linkGuidance(for visibility: LocationVisibility?, policy: LocationVisibilityPolicy?) -> String {
+        guard let visibility, visibility.isConfirmed else {
+            return "Your saved location's visibility could not be confirmed. Refresh it before creating a link."
+        }
+        switch visibility.value {
+        case .public:
+            return "This location is public, but link availability can still depend on current creator privacy restrictions. If the link is available to a viewer, the server may provide a preview. Full location details require an authenticated viewer authorized by the server; signing in alone does not guarantee access. The link expires in 7 days. Photo URLs are signed for 1 hour."
+        case .private:
+            return "Private locations cannot be shared. Change the location access level to share."
+        case .following:
+            guard let policy else { return "The link audience could not be confirmed." }
+            let relationship: String
+            switch policy {
+            case .peopleIFollow:
+                relationship = "For each restricted owner other than yourself, you must follow them and they must follow you."
+            case .followers:
+                relationship = "You must follow every restricted owner other than yourself."
+            case .approvedFollowers:
+                relationship = "You must follow every restricted owner other than yourself. Additional approval or other restrictions may apply to full access."
+            }
+            return "Link availability depends on current restrictions. You must be signed in to access this following-restricted link. \(relationship) These relationships are required for link access, not merely for full details. If the link is available, the server may provide a preview. Full location details require an authenticated viewer authorized by the server; meeting the link requirements does not guarantee full access. The link expires in 7 days. Photo URLs are signed for 1 hour."
+        }
+    }
 
     static func warning(
         for visibility: LocationVisibility?,

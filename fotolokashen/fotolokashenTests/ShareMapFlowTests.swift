@@ -1,5 +1,42 @@
 @testable import fotolokashen
+import Synchronization
 import XCTest
+
+private final class PendingShareProtocol: URLProtocol {
+    private struct State {
+        var started: XCTestExpectation?
+        var count = 0
+    }
+    private static let state = Mutex(State())
+    private static let gate = DispatchSemaphore(value: 0)
+    static var count: Int { state.withLock { $0.count } }
+    static func prepare(_ expectation: XCTestExpectation) { state.withLock { $0.started = expectation } }
+    static func release() { gate.signal() }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let started = Self.state.withLock {
+            $0.count += 1
+            let started = $0.started
+            $0.started = nil
+            return started
+        }
+        started?.fulfill()
+        Self.gate.wait()
+        guard let url = request.url else { return }
+        let status = url.lastPathComponent == "error_404" ? 404 : (url.lastPathComponent == "error_503" ? 503 : 200)
+        guard let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        let body = #"{"share":{"view":"full","name":"Pier","lat":1,"lng":2,"photos":[],"expiresAt":"2099-01-01T00:00:00Z","permitRequired":false,"permitCost":null,"contactPerson":null,"contactPhone":null,"contacts":[]}}"#
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
 
 @MainActor
 final class ShareMapFlowTests: XCTestCase {
@@ -37,7 +74,7 @@ final class ShareMapFlowTests: XCTestCase {
         _ = try await service.resolve(token: "abc_token")
         XCTAssertNil(URLProtocolStub.lastRequest?.value(forHTTPHeaderField: "Authorization"))
         URLProtocolStub.stub(
-            json: #"{"share":{"view":"full","name":"Pier","lat":40.123,"lng":-73.4,"photos":[],"expiresAt":"2099-12-09T12:00:00Z"}}"#,
+            json: #"{"share":{"view":"full","name":"Pier","lat":40.123,"lng":-73.4,"photos":[],"expiresAt":"2099-12-09T12:00:00Z","permitRequired":false,"permitCost":null,"contactPerson":null,"contactPhone":null,"contacts":[]}}"#,
             statusCode: 200
         )
         let flow = ShareMapFlow()
@@ -74,7 +111,7 @@ final class ShareMapFlowTests: XCTestCase {
         XCTAssertNil(flow.intent)
 
         URLProtocolStub.stub(
-            json: #"{"share":{"view":"full","name":"Invalid","lat":91,"lng":0,"photos":[],"expiresAt":"2099-12-09T12:00:00Z"}}"#,
+            json: #"{"share":{"view":"full","name":"Invalid","lat":91,"lng":0,"photos":[],"expiresAt":"2099-12-09T12:00:00Z","permitRequired":false,"permitCost":null,"contactPerson":null,"contactPhone":null,"contacts":[]}}"#,
             statusCode: 200
         )
         flow.begin(token: "invalid")
@@ -90,7 +127,7 @@ final class ShareMapFlowTests: XCTestCase {
         let service = LocationShareService(client: client)
         for expiry in ["later", "2000-01-01T00:00:00Z"] {
             URLProtocolStub.stub(
-                json: #"{"share":{"view":"full","name":"Pier","lat":40,"lng":-73,"photos":[],"expiresAt":"\#(expiry)"}}"#,
+                json: #"{"share":{"view":"full","name":"Pier","lat":40,"lng":-73,"photos":[],"expiresAt":"\#(expiry)","permitRequired":false,"permitCost":null,"contactPerson":null,"contactPhone":null,"contacts":[]}}"#,
                 statusCode: 200
             )
             flow.begin(token: "expiry")
@@ -133,7 +170,7 @@ final class ShareMapFlowTests: XCTestCase {
 
     func testSharedMapDiscardsInFlightResponsesAfterReplacementOrSessionChange() async throws {
         let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [DelayedShareProtocol.self]
+        config.protocolClasses = [PendingShareProtocol.self]
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
         let service = LocationShareService(client: APIClient(
@@ -145,16 +182,16 @@ final class ShareMapFlowTests: XCTestCase {
             flow.begin(token: "first")
             flow.sheetDidDismiss()
             let id = try XCTUnwrap(flow.intent?.id)
-            let initialCount = DelayedShareProtocol.count
+            let initialCount = PendingShareProtocol.count
             var sessionCurrent = true
+            let started = expectation(description: "share request started")
+            PendingShareProtocol.prepare(started)
             let task = Task { @MainActor in
                 await flow.resolve(id: id, service: service, sessionIsCurrent: { sessionCurrent })
             }
-            for _ in 0..<200 where DelayedShareProtocol.count == initialCount {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            guard DelayedShareProtocol.count > initialCount else {
-                DelayedShareProtocol.release()
+            await fulfillment(of: [started], timeout: 2)
+            guard PendingShareProtocol.count > initialCount else {
+                PendingShareProtocol.release()
                 task.cancel()
                 XCTFail("Resolution did not start")
                 return
@@ -166,7 +203,7 @@ final class ShareMapFlowTests: XCTestCase {
             } else {
                 task.cancel()
             }
-            DelayedShareProtocol.release()
+            PendingShareProtocol.release()
             await task.value
             XCTAssertNil(flow.pin)
             XCTAssertNil(flow.failure)
@@ -274,7 +311,7 @@ final class ShareMapFlowTests: XCTestCase {
 
     func testSharedMapDiscardsInFlightErrorsAfterReplacementOrSessionChange() async throws {
         let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [DelayedShareProtocol.self]
+        config.protocolClasses = [PendingShareProtocol.self]
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
         let service = LocationShareService(client: APIClient(
@@ -286,16 +323,16 @@ final class ShareMapFlowTests: XCTestCase {
             flow.begin(token: token)
             flow.sheetDidDismiss()
             let id = try XCTUnwrap(flow.intent?.id)
-            let initialCount = DelayedShareProtocol.count
+            let initialCount = PendingShareProtocol.count
             var sessionCurrent = true
+            let started = expectation(description: "share request started")
+            PendingShareProtocol.prepare(started)
             let task = Task { @MainActor in
                 await flow.resolve(id: id, service: service, sessionIsCurrent: { sessionCurrent })
             }
-            for _ in 0..<200 where DelayedShareProtocol.count == initialCount {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            guard DelayedShareProtocol.count > initialCount else {
-                DelayedShareProtocol.release()
+            await fulfillment(of: [started], timeout: 2)
+            guard PendingShareProtocol.count > initialCount else {
+                PendingShareProtocol.release()
                 task.cancel()
                 XCTFail("Resolution did not start")
                 return
@@ -305,9 +342,9 @@ final class ShareMapFlowTests: XCTestCase {
             } else {
                 sessionCurrent = false
             }
-            DelayedShareProtocol.release()
+            PendingShareProtocol.release()
             await task.value
-            XCTAssertEqual(DelayedShareProtocol.count, initialCount + 1)
+            XCTAssertEqual(PendingShareProtocol.count, initialCount + 1)
             XCTAssertNil(flow.failure)
             XCTAssertNil(flow.pin)
             XCTAssertEqual(flow.intent?.token, replaceIntent ? "replacement" : token)

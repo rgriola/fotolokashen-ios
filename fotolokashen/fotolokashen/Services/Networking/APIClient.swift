@@ -119,6 +119,9 @@ nonisolated final class APIClient: Sendable {
     private let decoder: JSONDecoder
     private let encoder: JSONEncoder
     private let accessTokenProvider: (@Sendable () async throws -> String?)?
+    #if DEBUG && PHASE5_ISOLATED_TESTS
+    private let isIsolatedTestSession: Bool
+    #endif
     
     // MARK: - Initialization
     
@@ -138,6 +141,9 @@ nonisolated final class APIClient: Sendable {
         self.encoder = JSONEncoder()
         self.encoder.dateEncodingStrategy = .iso8601
         self.accessTokenProvider = nil
+        #if DEBUG && PHASE5_ISOLATED_TESTS
+        self.isIsolatedTestSession = false
+        #endif
     }
 
     /// Test-only initializer that accepts an injected session and base URL.
@@ -149,9 +155,21 @@ nonisolated final class APIClient: Sendable {
         accessTokenProvider: (@Sendable () async throws -> String?)? = nil
     ) {
         self.baseURL = baseURL
+        #if DEBUG && PHASE5_ISOLATED_TESTS
+        let config = session.configuration
+        let systemProtocols = URLSessionConfiguration.ephemeral.protocolClasses ?? []
+        let testProtocols = (config.protocolClasses ?? []).filter { candidate in
+            !systemProtocols.contains { ObjectIdentifier($0) == ObjectIdentifier(candidate) }
+        }
+        config.protocolClasses = testProtocols + [IsolatedNetworkBlocker.self]
+        self.session = URLSession(configuration: config)
+        self.transientSession = Self.makeTransientSession(protocolClasses: config.protocolClasses)
+        self.isIsolatedTestSession = true
+        #else
         self.session = session
         // Exercise the production privacy configuration while retaining the URLProtocol fixture.
         self.transientSession = Self.makeTransientSession(protocolClasses: session.configuration.protocolClasses)
+        #endif
         self.decoder = JSONDecoder()
         self.decoder.dateDecodingStrategy = .iso8601
         self.encoder = JSONEncoder()
@@ -268,7 +286,7 @@ nonisolated final class APIClient: Sendable {
         headers: [String: String] = [:]
     ) async throws -> T {
         #if DEBUG && PHASE5_ISOLATED_TESTS
-        throw URLError(.notConnectedToInternet)
+        guard isIsolatedTestSession else { throw URLError(.notConnectedToInternet) }
         #endif
         let context = await Self.resolveRequestContext(
             authenticated: authenticated,
@@ -547,6 +565,17 @@ nonisolated final class APIClient: Sendable {
         }
     }
 }
+
+#if DEBUG && PHASE5_ISOLATED_TESTS
+private nonisolated final class IsolatedNetworkBlocker: URLProtocol {
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+    }
+    override func stopLoading() {}
+}
+#endif
 
 /// Bearer paths must not be forwarded to redirect destinations or used with session credentials.
 private nonisolated final class TransientSessionDelegate: NSObject, URLSessionTaskDelegate {

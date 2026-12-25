@@ -2,23 +2,57 @@ import Foundation
 import SwiftUI
 import UIKit
 
-/// Resolves and displays only the safe fields returned for a public share token.
+/// Displays a fresh server projection, never an owner record inferred from a bearer token.
 @MainActor
 struct PublicShareLocationView: View {
     let token: String
     let onShowOnMap: () -> Void
     @Environment(AuthService.self) private var authService
+    @Environment(\.scenePhase) private var scenePhase
 
     @AccessibilityFocusState private var isResultFocused: Bool
+    @AccessibilityFocusState private var isLoadingFocused: Bool
     @State private var location: PublicSharedLocation?
     @State private var isLoading = true
-    @State private var isUnavailable = false
+    @State private var failure: ShareFailure?
     @State private var resolutionID: UUID?
-    @State private var resolutionToken: String?
+    @State private var resolvedKey: ResolutionKey?
+    @State private var retryID = UUID()
+    @State private var retryNotBefore: Date?
+
+    private struct ResolutionKey: Equatable {
+        let token: String
+        let session: UUID
+        let consentRevision: UUID
+        let authenticated: Bool
+        let restoring: Bool
+        let loggingOut: Bool
+        let consent: LegalConsentState
+        let accountAction: Bool
+        let scene: ScenePhase
+        let retry: UUID
+    }
+
+    private enum ShareFailure {
+        case unavailable
+        case rateLimited
+        case verification
+    }
+
+    private var resolutionKey: ResolutionKey {
+        let context = authService.requestContext()
+        return ResolutionKey(
+            token: token, session: context.session, consentRevision: context.consentRevision,
+            authenticated: authService.isAuthenticated, restoring: authService.isRestoringInitialSession,
+            loggingOut: authService.isLoggingOut, consent: authService.legalConsentState,
+            accountAction: authService.accountActionInProgress, scene: scenePhase, retry: retryID
+        )
+    }
 
     var body: some View {
         ZStack {
-            if resolutionToken == token, let location {
+            if resolvedKey == resolutionKey, scenePhase == .active, let location,
+               ShareMapFlow.validExpiry(location.expiresAt, now: Date()) != nil {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         Text(location.name)
@@ -40,7 +74,7 @@ struct PublicShareLocationView: View {
                                         if let address = nonEmpty(location.address) {
                                             Text(address)
                                         }
-                                        Text(authService.isAuthenticated ? "Show on Map" : "Sign in to view on Map")
+                                        Text("Show on Map")
                                             .font(.headline)
                                     }
                                 } icon: {
@@ -49,11 +83,13 @@ struct PublicShareLocationView: View {
                                 }
                                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             }
-                            .accessibilityHint(authService.isAuthenticated
-                                ? "Opens this shared coordinate in the Fotolokashen map."
-                                : "Closes this sheet and prompts you to sign in before viewing the map.")
+                            .accessibilityLabel(
+                                nonEmpty(location.address).map { "Show on Map: \($0)" } ?? "Show on Map"
+                            )
+                            .accessibilityHint("Checks access again and opens the location on the map.")
                         } else if let address = nonEmpty(location.address) {
                             Label(address, systemImage: AppIcons.mappin)
+                                .accessibilityLabel(address)
                         }
 
                         if let details = nonEmpty(location.details) {
@@ -64,19 +100,17 @@ struct PublicShareLocationView: View {
                             }
                         }
 
-                        if let caption = nonEmpty(location.caption) {
-                            PublicShareContentSection(title: "Sharer's Caption") {
-                                Text(caption)
-                                    .font(.body)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-
                         if let notes = nonEmpty(location.productionNotes) {
                             PublicShareContentSection(title: "Production Notes") {
                                 Text(notes)
                                     .font(.body)
                                     .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+
+                        if let assessment = location.siteAssessment, hasAssessment(assessment) {
+                            PublicShareContentSection(title: "Site Assessment") {
+                                assessmentRows(assessment)
                             }
                         }
 
@@ -133,62 +167,162 @@ struct PublicShareLocationView: View {
                             }
                         }
 
+                        if hasContacts(location) {
+                            PublicShareContentSection(title: "Contacts") {
+                                if let value = nonEmpty(location.contactPerson) {
+                                    DetailRow(label: "Contact", value: value)
+                                        .accessibilityElement(children: .combine)
+                                }
+                                if let value = nonEmpty(location.contactPhone) {
+                                    DetailRow(label: "Phone", value: value)
+                                        .accessibilityElement(children: .combine)
+                                }
+                                ForEach(Array(location.contacts.enumerated()), id: \.offset) { _, contact in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(contact.name).font(.subheadline.weight(.semibold))
+                                        if let value = nonEmpty(contact.role) { Text(value) }
+                                        if let value = nonEmpty(contact.email) { Text(value) }
+                                        if let value = nonEmpty(contact.phone) { Text(value) }
+                                        if let value = nonEmpty(contact.notes) { Text(value) }
+                                    }
+                                    .accessibilityElement(children: .combine)
+                                }
+                            }
+                        }
+
+                        if location.view == .preview {
+                            PublicShareContentSection(title: "Shared location preview") {
+                                Text(authService.isAuthenticated
+                                    ? "The server may not authorize your account to view more details for this location."
+                                    : "Sign in to let the server check whether your account can view more details.")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
                         ForEach(location.photos.sorted { $0.isPrimary && !$1.isPrimary }) { photo in
                             TransientSharePhotoView(photo: photo)
                         }
                     }
                     .padding()
                 }
-            } else if resolutionToken != token || isLoading {
+            } else if resolvedKey != resolutionKey || isLoading {
                 ProgressView("Loading shared location…")
-            } else if isUnavailable {
-                ContentUnavailableView(
-                    "Shared Location Unavailable",
-                    systemImage: AppIcons.warning,
-                    description: Text("This share link is invalid, expired, or has been revoked.")
-                )
-                .accessibilityElement(children: .combine)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityFocused($isLoadingFocused)
+            } else if let failure {
+                VStack(spacing: 16) {
+                    ContentUnavailableView(
+                        failure == .unavailable ? "Shared Location Unavailable" : "Unable to Verify Access",
+                        systemImage: AppIcons.warning,
+                        description: Text(failureMessage(failure))
+                    )
+                    if failure != .unavailable {
+                        TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                            Button("Try Again") { retryID = UUID() }
+                                .disabled((retryNotBefore ?? .distantPast) > timeline.date)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .accessibilityHint("Retries verification of this shared location.")
+                        }
+                    }
+                }
                 .accessibilityFocused($isResultFocused)
             }
         }
-        .task(id: token) {
-            await resolveLocation(token: token)
+        .task(id: resolutionKey) {
+            await resolveLocation(key: resolutionKey)
         }
         .onChange(of: isLoading) { _, isLoading in
-            if !isLoading, resolutionToken == token {
+            if isLoading {
+                isLoadingFocused = true
+            } else if resolvedKey == resolutionKey {
                 isResultFocused = true
             }
         }
         .onDisappear {
             resolutionID = nil
-            resolutionToken = nil
+            resolvedKey = nil
             location = nil
             isLoading = true
-            isUnavailable = false
+            failure = nil
         }
     }
 
-    private func resolveLocation(token: String) async {
+    private func resolveLocation(key: ResolutionKey) async {
         guard !Task.isCancelled else { return }
         let requestID = UUID()
         resolutionID = requestID
-        resolutionToken = token
+        resolvedKey = key
         location = nil
-        isUnavailable = false
+        failure = nil
         isLoading = true
-        defer {
-            if resolutionID == requestID, !Task.isCancelled {
-                isLoading = false
-            }
+        guard key.scene == .active, !key.restoring, !key.loggingOut, !key.accountAction else { return }
+        if let retryNotBefore, retryNotBefore > Date() {
+            failure = .rateLimited
+            isLoading = false
+            return
+        }
+        if key.authenticated && key.consent != .allowed {
+            failure = .verification
+            isLoading = false
+            return
         }
 
         do {
-            let resolved = try await LocationShareService.shared.resolve(token: token)
-            guard resolutionID == requestID, !Task.isCancelled else { return }
+            let context = authService.requestContext()
+            let resolved = try await APIClient.$originatingRequestContext.withValue(context) {
+                if key.authenticated {
+                    return try await LocationShareService.shared.resolveForAuthenticatedViewer(token: key.token)
+                }
+                return try await LocationShareService.shared.resolve(token: key.token)
+            }
+            guard resolutionID == requestID, !Task.isCancelled, resolutionKey == key,
+                  !key.authenticated || authService.isProtectedWorkAllowed(context) else { return }
+            guard let linkExpiry = ShareMapFlow.validExpiry(resolved.expiresAt, now: Date()) else {
+                failure = .unavailable
+                isLoading = false
+                return
+            }
+            if resolved.view == .full {
+                guard key.authenticated, let latitude = resolved.lat, let longitude = resolved.lng,
+                      ShareMapFlow.validCoordinate(latitude: latitude, longitude: longitude) else {
+                    failure = .verification
+                    isLoading = false
+                    return
+                }
+            }
             location = resolved
+            isLoading = false
+            retryNotBefore = nil
+            // Revalidate at the earliest signed-photo or link expiry. Periodic checks
+            // also handle wall-clock changes without retaining a stale projection.
+            let photoExpiries = resolved.photos.compactMap { sharePhotoExpiry($0, now: Date()) }
+            let deadline = min(linkExpiry, photoExpiries.min() ?? linkExpiry)
+            while !Task.isCancelled, resolutionID == requestID, resolutionKey == key {
+                let remaining = deadline.timeIntervalSinceNow
+                if remaining <= 0 {
+                    location = nil
+                    retryID = UUID()
+                    return
+                }
+                try await Task.sleep(for: .seconds(min(remaining, 60)))
+            }
         } catch {
-            guard resolutionID == requestID, !Task.isCancelled else { return }
-            isUnavailable = true
+            guard resolutionID == requestID, !Task.isCancelled, resolutionKey == key else { return }
+            location = nil
+            if let apiError = error as? APIError {
+                switch apiError {
+                case .notFound, .unknownError(410): failure = .unavailable
+                case .rateLimited(let date):
+                    retryNotBefore = date
+                    failure = .rateLimited
+                default: failure = .verification
+                }
+            } else if let shareError = error as? LocationShareServiceError, case .invalidToken = shareError {
+                failure = .unavailable
+            } else {
+                failure = .verification
+            }
+            isLoading = false
         }
     }
 
@@ -199,9 +333,39 @@ struct PublicShareLocationView: View {
     }
 
     private func canRequestMap(for location: PublicSharedLocation) -> Bool {
-        if location.view == .preview { return true }
+        guard location.view == .full else { return false }
         guard let latitude = location.lat, let longitude = location.lng else { return false }
         return ShareMapFlow.validCoordinate(latitude: latitude, longitude: longitude)
+    }
+
+    private func failureMessage(_ failure: ShareFailure) -> String {
+        switch failure {
+        case .unavailable: "This share link is invalid, expired, or has been revoked."
+        case .rateLimited: "Too many requests. Please wait before trying again."
+        case .verification: "Access could not be verified. Check your connection and account, then try again."
+        }
+    }
+
+    private func hasContacts(_ location: PublicSharedLocation) -> Bool {
+        nonEmpty(location.contactPerson) != nil || nonEmpty(location.contactPhone) != nil || !location.contacts.isEmpty
+    }
+
+    private func assessmentFields(_ assessment: SiteAssessment) -> [(String, String?)] {
+        [("Lighting", assessment.lighting), ("Power", assessment.power), ("Facilities", assessment.facilities),
+         ("Camera Department", assessment.camera), ("Parking", assessment.parking), ("Lodging", assessment.lodging),
+         ("Access", assessment.access), ("Entry Point", assessment.entryPoint), ("Hours", assessment.operatingHours)]
+    }
+
+    private func hasAssessment(_ assessment: SiteAssessment) -> Bool {
+        assessmentFields(assessment).contains { nonEmpty($0.1) != nil }
+    }
+
+    @ViewBuilder private func assessmentRows(_ assessment: SiteAssessment) -> some View {
+        ForEach(Array(assessmentFields(assessment).enumerated()), id: \.offset) { _, field in
+            if let value = nonEmpty(field.1) {
+                DetailRow(label: field.0, value: value)
+            }
+        }
     }
 
     private func hasLogistics(_ location: PublicSharedLocation) -> Bool {
@@ -259,6 +423,44 @@ private struct PublicShareContentSection<Content: View>: View {
     }
 }
 
+nonisolated func sharePhotoExpiry(_ photo: PublicSharedPhoto, now: Date) -> Date? {
+    guard let components = URLComponents(string: photo.url),
+          components.scheme?.lowercased() == "https",
+          components.host?.isEmpty == false,
+          components.user == nil, components.password == nil,
+          components.port == nil || components.port == 443,
+          components.fragment == nil,
+          SignedLocationPhotoURL.validatedURL(from: photo.url, now: now) != nil,
+          let timestamp = components.queryItems?.first(where: { $0.name == "ik-t" })?.value,
+          let seconds = Int64(timestamp), seconds > 0,
+          let reportedExpiry = ShareMapFlow.validExpiry(photo.expiresAt, now: now) else { return nil }
+    // ImageKit's ik-t is itself an absolute expiry (not an issue timestamp).
+    let signedExpiry = Date(timeIntervalSince1970: TimeInterval(seconds))
+    guard signedExpiry > now else { return nil }
+    return min(signedExpiry, reportedExpiry)
+}
+
+private nonisolated final class SharePhotoSessionDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        completionHandler(
+            challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
+                ? .performDefaultHandling : .cancelAuthenticationChallenge,
+            nil
+        )
+    }
+}
+
 @MainActor
 private struct TransientSharePhotoView: View {
     let photo: PublicSharedPhoto
@@ -269,7 +471,7 @@ private struct TransientSharePhotoView: View {
 
     var body: some View {
         ZStack {
-            if loadedURL == photo.url, let image {
+            if loadedURL == photo.url, sharePhotoExpiry(photo, now: Date()) != nil, let image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
@@ -301,8 +503,8 @@ private struct TransientSharePhotoView: View {
             isLoading ? "Loading" : (loadedURL == photo.url && image != nil ? "Loaded" : "Unavailable")
         )
         .accessibilityAddTraits(.isImage)
-        .task(id: photo.url) {
-            await loadPhoto(urlString: photo.url)
+        .task(id: photo.url + "|" + photo.expiresAt) {
+            await loadPhoto()
         }
         .onDisappear {
             imageLoadID = nil
@@ -312,24 +514,16 @@ private struct TransientSharePhotoView: View {
         }
     }
 
-    private func loadPhoto(urlString: String) async {
+    private func loadPhoto() async {
         guard !Task.isCancelled else { return }
         let requestID = UUID()
         imageLoadID = requestID
         loadedURL = nil
         image = nil
         isLoading = true
-        defer {
-            if imageLoadID == requestID, !Task.isCancelled {
-                isLoading = false
-            }
-        }
-        guard let components = URLComponents(string: urlString),
-              components.scheme?.lowercased() == "https",
-              components.host != nil,
-              components.user == nil,
-              components.password == nil,
-              let url = components.url else {
+        guard let deadline = sharePhotoExpiry(photo, now: Date()),
+              let url = SignedLocationPhotoURL.validatedURL(from: photo.url) else {
+            isLoading = false
             return
         }
 
@@ -339,7 +533,7 @@ private struct TransientSharePhotoView: View {
         configuration.urlCredentialStorage = nil
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
-        let session = URLSession(configuration: configuration)
+        let session = URLSession(configuration: configuration, delegate: SharePhotoSessionDelegate(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 
         do {
@@ -347,15 +541,28 @@ private struct TransientSharePhotoView: View {
             let (data, response) = try await session.data(for: request)
             guard imageLoadID == requestID,
                   !Task.isCancelled,
+                  sharePhotoExpiry(photo, now: Date()) != nil,
                   (response as? HTTPURLResponse)?.statusCode == 200 else {
+                if imageLoadID == requestID, !Task.isCancelled { isLoading = false }
                 return
             }
             image = UIImage(data: data)
-            loadedURL = urlString
+            loadedURL = photo.url
+            isLoading = false
+            while !Task.isCancelled, imageLoadID == requestID {
+                let remaining = deadline.timeIntervalSinceNow
+                if remaining <= 0 {
+                    image = nil
+                    loadedURL = nil
+                    return
+                }
+                try await Task.sleep(for: .seconds(min(remaining, 60)))
+            }
         } catch {
             if imageLoadID == requestID, !Task.isCancelled {
                 image = nil
                 loadedURL = nil
+                isLoading = false
             }
         }
     }
