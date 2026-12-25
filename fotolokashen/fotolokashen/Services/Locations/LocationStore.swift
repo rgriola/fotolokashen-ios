@@ -3,19 +3,48 @@ import Foundation
 /// Context for displaying a read-only location on the map.
 /// Used when navigating from PublicProfileView → LocationDetailView (read-only) → Map.
 struct ReadOnlyLocationContext: Identifiable, Equatable {
-    let id: Int  // The social location ID (for share URL)
+    let id: Int  // Social feed/profile entry ID; distinct from the saver user ID
     let location: Location
     let ownerUsername: String
     let ownerDisplayName: String
     let photos: [LocationPhoto]
+    let source: ReadOnlyLocationSource
+    let saverID: Int?
+
+    init(
+        id: Int,
+        location: Location,
+        ownerUsername: String,
+        ownerDisplayName: String,
+        photos: [LocationPhoto],
+        source: ReadOnlyLocationSource = .publicLocation,
+        saverID: Int? = nil
+    ) {
+        self.id = id
+        self.location = location
+        self.ownerUsername = ownerUsername
+        self.ownerDisplayName = ownerDisplayName
+        self.photos = photos
+        self.source = source
+        self.saverID = saverID
+    }
 
     static func == (lhs: ReadOnlyLocationContext, rhs: ReadOnlyLocationContext) -> Bool {
         lhs.id == rhs.id
+            && lhs.location.id == rhs.location.id
+            && lhs.source == rhs.source
+            && lhs.saverID == rhs.saverID
     }
 }
 
 extension ReadOnlyLocationContext {
-    init(socialLocation: SocialLocation, ownerUsername: String, ownerDisplayName: String) {
+    init(
+        socialLocation: SocialLocation,
+        ownerUsername: String,
+        ownerDisplayName: String,
+        source: ReadOnlyLocationSource = .publicLocation,
+        saverID: Int? = nil
+    ) {
         let loc = socialLocation.location
         self.init(
             id: socialLocation.id,
@@ -39,21 +68,34 @@ extension ReadOnlyLocationContext {
             ),
             ownerUsername: ownerUsername,
             ownerDisplayName: ownerDisplayName,
-            photos: loc.photos ?? []
+            photos: loc.photos ?? [],
+            source: source,
+            saverID: saverID
         )
     }
 
     /// Synthesizes a read-only context from a friend's/public `MapSocialLocation`.
     /// Shared by the Map screen and My Spots list so both navigate to the same read-only detail view.
-    init(socialLocation: MapSocialLocation) {
+    init(
+        socialLocation: MapSocialLocation,
+        source: ReadOnlyLocationSource = .publicLocation,
+        saverID: Int? = nil
+    ) {
         self.init(
             id: socialLocation.id,
             location: Location(socialLocation: socialLocation),
             ownerUsername: socialLocation.user?.username ?? "",
             ownerDisplayName: socialLocation.user?.displayName ?? "",
-            photos: []
+            photos: [],
+            source: source,
+            saverID: saverID
         )
     }
+}
+
+enum ReadOnlyLocationSource: Equatable, Sendable {
+    case publicLocation
+    case friend
 }
 
 /// Facade kept for backward compatibility — Phase 2b split the original store

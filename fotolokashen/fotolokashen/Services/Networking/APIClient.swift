@@ -267,6 +267,9 @@ nonisolated final class APIClient: Sendable {
         isConsentProbe: Bool = false,
         headers: [String: String] = [:]
     ) async throws -> T {
+        #if DEBUG && PHASE5_ISOLATED_TESTS
+        throw URLError(.notConnectedToInternet)
+        #endif
         let context = await Self.resolveRequestContext(
             authenticated: authenticated,
             explicit: requestContext,

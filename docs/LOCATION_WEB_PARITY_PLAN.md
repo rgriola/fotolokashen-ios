@@ -1,7 +1,7 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 24, 2026, 6:38 PM EST
-**Status:** Phase 3 implementation is complete; device and web checks remain pending. Phase 4 photo-management code and focused tests are complete; live and device verification remain pending.
+**Last updated:** December 25, 2026, 9:55 AM EST
+**Status:** Phase 3 implementation is complete; device and web checks remain pending. Phase 4 photo-management code and focused tests are complete; live and device verification remain pending. Phase 5 owner-detail and supported public/follower projections, legacy Location Details restoration, and focused tel-action coverage are implemented; no full Phase 5 or manual verification is claimed. Friend-only contact details and shared-link full display remain unsupported/pending.
 
 ## Goal and scope
 
@@ -294,14 +294,43 @@ cross-platform round trips are verified once UI and integration phases are ready
 
 ## Phase 5: Location detail
 
-- [ ] Present web fields in native sections, with gallery and map navigation.
-- [ ] Use server-authorized owner, public, follower and shared projections;
-      respect contact and assessment redactions.
-- [ ] Handle loading, empty and unavailable states, including web locations
+- [x] Present available authorized owner fields in native sections; restore
+      legacy `details` as **Location Details** and retain gallery and map
+      navigation. Owner detail uses the current owner-authorized detail
+      projection.
+- [x] Preserve public/follower detail sources and saver user ID. Social
+      assessment comes from a fresh assessment-access response using source
+      `public/friend` plus a positive saver user ID. Confirmed active follows
+      use the friend assessment source; pending follows do not.
+- [x] Keep public contact metadata only on matching `/api/locations/public/{id}`
+      responses; accept no contacts or redacted fields unless that matched
+      public response supplies them. The public endpoint may independently
+      return an authorized creator-public location for follower source.
+- [x] Keep friend-only/follower-only records without contacts/detail endpoints;
+      the friends feed itself carries only assessment. Nullable is not proof
+      of permission.
+- [ ] Keep friend-only contact/detail fields and shared-link full display
+      pending. Friends-feed locations expose assessment only; no supported
+      friend-only contact endpoint is established. Shared-link full display
+      remains Phase 6 work and is not added here.
+- [x] Handle loading, empty and unavailable states, including web locations
       without photos.
-- [ ] Remove retired personal-rating and location-caption presentation.
+- [x] Remove retired personal-rating and location-caption presentation while
+      preserving stored fields and photo captions.
 
-**Exit:** Each available web detail field is visible to an authorized viewer.
+Focused owner, public/follower projection, redaction, identity, stale-response,
+phone-action and metadata-presentation tests were added. Public/follower
+projections are kept separate from `Location`; they are cleared before refresh,
+on inactivity and on failure, and are not populated from sparse feed values.
+Validated tel actions remain actionable, while non-dialable values remain text.
+Friend-only contact/detail data and shared-link full display are not supported
+by the established iOS-readable contracts. Do not infer access from nullable
+assessment responses. Friend-only contacts remain Phase 5 pending, and shared-link
+full detail remains Phase 6; no full Phase 5 or manual verification is claimed.
+
+**Exit:** Supported owner/public/follower projections implemented; manual
+verification remains pending. Friend-only contacts remain blocked on a
+supported contract; shared-link full display remains Phase 6 work.
 
 ## Phase 6: Sharing
 

@@ -82,6 +82,7 @@ final class LocationRepository {
     @ObservationIgnored private var uncertainEditRevision: UInt64 = 0
     @ObservationIgnored private var uncertainEditReads: [VisibilityIdentity: UInt64] = [:]
     @ObservationIgnored private var uncertainEditReadRevision: UInt64 = 0
+    @ObservationIgnored private var detailReads: [VisibilityIdentity: UUID] = [:]
 
     init(locationService: LocationService? = nil) {
         // Construct inside MainActor init body to satisfy Swift 6 isolation.
@@ -197,6 +198,7 @@ extension LocationRepository {
             insertionRevisions.removeValue(forKey: identity)
             uncertainEditRevisions.removeValue(forKey: identity)
             uncertainEditReads.removeValue(forKey: identity)
+            detailReads.removeValue(forKey: identity)
             return true
         } catch {
             guard isCurrentVisibilitySnapshot(snapshot) else { return false }
@@ -299,6 +301,7 @@ extension LocationRepository {
         insertionRevisions = insertionRevisions.filter { $0.key.locationID != id }
         uncertainEditRevisions = uncertainEditRevisions.filter { $0.key.locationID != id }
         uncertainEditReads = uncertainEditReads.filter { $0.key.locationID != id }
+        detailReads = detailReads.filter { $0.key.locationID != id }
     }
 
     /// Clear all data (for logout).
@@ -311,6 +314,7 @@ extension LocationRepository {
         uncertainEditRevision = 0
         uncertainEditReads.removeAll()
         uncertainEditReadRevision = 0
+        detailReads.removeAll()
         visibilityRevision &+= 1
         locations = []
         isLoading = false
@@ -344,6 +348,17 @@ extension LocationRepository {
         guard let revision else { return true }
         guard let saveID = location.userSaveId else { return false }
         return uncertainEditReads[VisibilityIdentity(locationID: location.id, userSaveID: saveID)] == revision
+    }
+
+    /// Order all owner detail projections for the same save, across view models.
+    func beginDetailRead(locationID: Int, saveID: Int) -> UUID {
+        let token = UUID()
+        detailReads[VisibilityIdentity(locationID: locationID, userSaveID: saveID)] = token
+        return token
+    }
+
+    func isCurrentDetailRead(_ token: UUID, locationID: Int, saveID: Int) -> Bool {
+        detailReads[VisibilityIdentity(locationID: locationID, userSaveID: saveID)] == token
     }
 
     /// Capture immediately before a list, photo, detail, or non-visibility PATCH request.

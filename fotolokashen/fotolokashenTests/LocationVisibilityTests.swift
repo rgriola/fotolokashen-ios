@@ -373,7 +373,9 @@ nonisolated final class LocationVisibilityTests: XCTestCase {
                     socialLocationId: social.id,
                     ownerUsername: "synthetic",
                     ownerDisplayName: "Synthetic",
-                    inlinePhotos: []
+                    inlinePhotos: [],
+                    source: .friend,
+                    saverID: nil
                 )
             )
 

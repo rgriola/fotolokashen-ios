@@ -65,6 +65,7 @@ struct PhotoGallerySection: View {
                     .frame(height: 300)
                 ProgressView()
                     .scaleEffect(1.5)
+                    .accessibilityLabel("Loading photos")
             }
         } else if !photos.isEmpty {
             let snapshot = photoSnapshot
@@ -72,34 +73,36 @@ struct PhotoGallerySection: View {
             VStack(spacing: 0) {
                 TabView(selection: selection) {
                     ForEach(Array(photos.enumerated()), id: \.element.id) { index, photo in
-                        KFImage(source: imageSource(photo))
-                            .cacheMemoryOnly()
-                            .resizable()
-                            .placeholder {
-                                ZStack {
-                                    Rectangle()
-                                        .fill(Color(.systemGray5))
-                                    ProgressView()
+                        Button {
+                            PhotoGallerySelection.openPhoto(
+                                at: index,
+                                snapshot: snapshot,
+                                selection: $selectedPhotoIndex,
+                                isPresented: $showingFullScreenGallery
+                            )
+                        } label: {
+                            KFImage(source: imageSource(photo))
+                                .cacheMemoryOnly()
+                                .resizable()
+                                .placeholder {
+                                    ZStack {
+                                        Rectangle()
+                                            .fill(Color(.systemGray5))
+                                        ProgressView()
+                                            .accessibilityLabel("Loading photo")
+                                    }
                                 }
-                            }
-                            .onFailureView {
-                                Image(systemName: AppIcons.photo)
-                                    .foregroundStyle(Color.secondary)
-                            }
-                            .fade(duration: 0.2)
-                            .scaledToFill()
-                            .onTapGesture {
-                                PhotoGallerySelection.openPhoto(
-                                    at: index,
-                                    snapshot: snapshot,
-                                    selection: $selectedPhotoIndex,
-                                    isPresented: $showingFullScreenGallery
-                                )
-                            }
-                            .accessibilityLabel("Photo \(index + 1) of \(photos.count)")
-                            .accessibilityHint("Opens the full-screen photo gallery")
-                            .accessibilityAddTraits(.isButton)
-                            .tag(index)
+                                .onFailureView {
+                                    Image(systemName: AppIcons.photo)
+                                        .foregroundStyle(Color.secondary)
+                                }
+                                .fade(duration: 0.2)
+                                .scaledToFill()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Photo \(index + 1) of \(photos.count)")
+                        .accessibilityHint("Opens the full-screen photo gallery")
+                        .tag(index)
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .automatic))
@@ -169,9 +172,18 @@ struct PhotoGallerySection: View {
                         .fill(Color(.systemGray5))
                         .frame(height: 200)
                     ProgressView()
+                        .accessibilityLabel("Loading map preview")
                 }
             }
-            .onFailureView { offlinePlaceholder }
+            .onFailureView {
+                ZStack {
+                    Rectangle()
+                        .fill(Color(.systemGray6))
+                    Text("Map preview unavailable")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.secondary)
+                }
+            }
             .fade(duration: 0.2)
             .scaledToFill()
             .frame(height: 200)
@@ -210,7 +222,11 @@ struct PhotoGallerySection: View {
                     .font(.subheadline)
                     .foregroundStyle(Color.secondary)
 
-                Text("Photos will load when online")
+                Text("No photos available")
+                    .font(.caption)
+                    .foregroundStyle(Color.secondary)
+
+                Text("The map preview will load when online")
                     .font(.caption)
                     .foregroundStyle(Color.secondary)
             }
@@ -266,6 +282,7 @@ struct PhotoGalleryFullScreen: View {
                             .placeholder {
                                 ProgressView()
                                     .tint(.white)
+                                    .accessibilityLabel("Loading photo")
                             }
                             .onFailureView {
                                 Image(systemName: AppIcons.photo)
@@ -446,11 +463,14 @@ struct SectionHeader: View {
             Image(systemName: icon)
                 .font(.caption)
                 .foregroundStyle(Color.brand)
+                .accessibilityHidden(true)
             Text(title)
                 .font(.subheadline)
                 .fontWeight(.semibold)
         }
         .padding(.top, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -461,27 +481,30 @@ struct DetailRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        // At accessibility sizes the fixed label column forces mid-word
-        // hyphenation, so the label stacks above the value instead.
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(label)
-                    .font(.subheadline)
-                    .foregroundStyle(Color.secondary)
-                Text(value)
-                    .font(.subheadline)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            HStack(alignment: .top) {
-                Text(label)
-                    .font(.subheadline)
-                    .foregroundStyle(Color.secondary)
-                    .frame(width: 120, alignment: .leading)
-                Text(value)
-                    .font(.subheadline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            // At accessibility sizes the fixed label column forces mid-word
+            // hyphenation, so the label stacks above the value instead.
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.secondary)
+                    Text(value)
+                        .font(.subheadline)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(alignment: .top) {
+                    Text(label)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: 120, alignment: .leading)
+                    Text(value)
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
+        .accessibilityElement(children: .combine)
     }
 }

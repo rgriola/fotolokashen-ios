@@ -1,6 +1,102 @@
 import Foundation
 import Observation
+import OSLog
 import SwiftUI
+
+nonisolated struct PublicLocationContact: Decodable, Equatable, Sendable {
+    let name: String?
+    let role: String?
+    let email: String?
+    let phone: String?
+    let notes: String?
+}
+
+nonisolated struct PublicLocationReadProjection: Decodable, Equatable, Sendable {
+    let id: Int
+    let contactPerson: String?
+    let contactPhone: String?
+    let contacts: [PublicLocationContact]
+
+    private enum CodingKeys: String, CodingKey { case id, contactPerson, contactPhone, contacts }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(Int.self, forKey: .id)
+        contactPerson = try container.decodeIfPresent(String.self, forKey: .contactPerson)
+        contactPhone = try container.decodeIfPresent(String.self, forKey: .contactPhone)
+        contacts = try container.decodeIfPresent([PublicLocationContact].self, forKey: .contacts) ?? []
+    }
+}
+
+nonisolated struct PublicLocationReadResponse: Decodable, Sendable {
+    let location: PublicLocationReadProjection
+}
+
+nonisolated struct ReadOnlyLocationProjection: Equatable, Sendable {
+    let contactPerson: String?
+    let contactPhone: String?
+    let contacts: [PublicLocationContact]
+    let siteAssessment: SiteAssessment?
+    let publicLocationStatus: ReadOnlyProjectionEndpointStatus
+    let siteAssessmentStatus: ReadOnlyProjectionEndpointStatus
+}
+
+/// Available includes successful empty contacts and a nil (absent or redacted) assessment.
+nonisolated enum ReadOnlyProjectionEndpointStatus: Equatable, Sendable {
+    case available
+    case unavailable
+    case failed
+}
+
+nonisolated enum ReadOnlyProjectionLoadState: Equatable, Sendable {
+    case idle
+    case loading
+    case loaded
+    case failed
+}
+
+nonisolated struct ReadOnlyLocationProjectionResponse: Sendable {
+    let publicLocation: PublicLocationReadProjection?
+    let siteAssessment: SiteAssessment?
+    let publicLocationStatus: ReadOnlyProjectionEndpointStatus
+    let siteAssessmentStatus: ReadOnlyProjectionEndpointStatus
+
+    /// The optional defaults preserve existing callers: nil public data is unavailable,
+    /// while a successful nil assessment is absent or redacted.
+    init(
+        publicLocation: PublicLocationReadProjection?,
+        siteAssessment: SiteAssessment?,
+        publicLocationStatus: ReadOnlyProjectionEndpointStatus? = nil,
+        siteAssessmentStatus: ReadOnlyProjectionEndpointStatus = .available
+    ) {
+        let publicStatus = publicLocationStatus ?? (publicLocation == nil ? .unavailable : .available)
+        // A public endpoint cannot succeed without a projection.
+        let resolvedPublicStatus: ReadOnlyProjectionEndpointStatus =
+            publicStatus == .available && publicLocation == nil ? .failed : publicStatus
+        self.publicLocationStatus = resolvedPublicStatus
+        self.siteAssessmentStatus = siteAssessmentStatus
+        self.publicLocation = resolvedPublicStatus == .available ? publicLocation : nil
+        self.siteAssessment = siteAssessmentStatus == .available ? siteAssessment : nil
+    }
+}
+
+nonisolated struct ReadOnlyLocationProjectionRequest: Sendable {
+    let id: UUID
+    let generation: UInt64
+    let locationID: Int
+    let saverID: Int?
+    let source: ReadOnlyLocationSource
+    let authContext: AuthRequestContext?
+}
+
+@MainActor
+protocol ReadOnlyLocationProjectionLoading: Sendable {
+    func load(
+        locationID: Int,
+        saverID: Int?,
+        source: ReadOnlyLocationSource
+    ) async throws -> ReadOnlyLocationProjectionResponse
+}
 
 @MainActor
 protocol LocationDetailPhotoDataSource {
@@ -26,6 +122,21 @@ private struct APIClientLocationDetailPhotoDataSource: LocationDetailPhotoDataSo
     }
 }
 
+@MainActor
+private struct APIReadOnlyLocationProjectionDataSource: ReadOnlyLocationProjectionLoading {
+    func load(
+        locationID: Int,
+        saverID: Int?,
+        source: ReadOnlyLocationSource
+    ) async throws -> ReadOnlyLocationProjectionResponse {
+        try await LocationService.shared.fetchReadOnlyProjection(
+            locationID: locationID,
+            saverID: saverID,
+            source: source
+        )
+    }
+}
+
 /// Phase 2a-1 — ViewModel for the unified `LocationDetailView`.
 ///
 /// Owns all data state and async lifecycle for the detail screen so the view
@@ -46,7 +157,9 @@ final class LocationDetailViewModel {
             socialLocationId: Int?,
             ownerUsername: String,
             ownerDisplayName: String,
-            inlinePhotos: [LocationPhoto]
+            inlinePhotos: [LocationPhoto],
+            source: ReadOnlyLocationSource,
+            saverID: Int?
         )
 
         var isReadOnly: Bool {
@@ -55,23 +168,33 @@ final class LocationDetailViewModel {
         }
 
         var ownerUsername: String? {
-            if case .readOnly(_, let username, _, _) = self { return username }
+            if case .readOnly(_, let username, _, _, _, _) = self { return username }
             return nil
         }
 
         var ownerDisplayName: String? {
-            if case .readOnly(_, _, let name, _) = self { return name }
+            if case .readOnly(_, _, let name, _, _, _) = self { return name }
             return nil
         }
 
         var socialLocationId: Int? {
-            if case .readOnly(let id, _, _, _) = self { return id }
+            if case .readOnly(let id, _, _, _, _, _) = self { return id }
             return nil
         }
 
         var inlinePhotos: [LocationPhoto] {
-            if case .readOnly(_, _, _, let photos) = self { return photos }
+            if case .readOnly(_, _, _, let photos, _, _) = self { return photos }
             return []
+        }
+
+        var readOnlySource: ReadOnlyLocationSource? {
+            if case .readOnly(_, _, _, _, let source, _) = self { return source }
+            return nil
+        }
+
+        var saverID: Int? {
+            if case .readOnly(_, _, _, _, _, let id) = self { return id }
+            return nil
         }
     }
 
@@ -176,6 +299,8 @@ final class LocationDetailViewModel {
         }
     }
     var isLoadingDetails = true
+    private(set) var readOnlyProjection: ReadOnlyLocationProjection?
+    private(set) var readOnlyProjectionLoadState: ReadOnlyProjectionLoadState = .idle
     private var isSavedLocationAccessVerified = false
     private var verifiedUncertainEditRevision: UInt64?
     var hasVerifiedSavedLocationAccess: Bool {
@@ -187,12 +312,21 @@ final class LocationDetailViewModel {
     @ObservationIgnored private var appliedEditGeneration: UInt64 = 0
     @ObservationIgnored private var photoLoadGeneration: UInt64 = 0
     @ObservationIgnored private var requiresEditRefresh = false
+    @ObservationIgnored private var isDetailSceneActive: Bool
+    @ObservationIgnored private var detailLifecycleGeneration: UInt64 = 0
+    @ObservationIgnored private var readOnlyProjectionGeneration: UInt64 = 0
+    @ObservationIgnored private var readOnlyProjectionRequestID: UUID?
+    @ObservationIgnored private var isReadOnlyProjectionSceneActive: Bool
+    @ObservationIgnored private weak var readOnlyAuthService: (any TokenRefreshing)?
+    @ObservationIgnored private var editLifecycleGeneration: UInt64?
 
     private static let photoRefreshRetryDelay: TimeInterval = 30
     private static let photoRefreshSafetyMargin: TimeInterval = 60
 
     nonisolated struct UserSaveDetailsRequest: Sendable {
         fileprivate let generation: UInt64
+        fileprivate let lifecycleGeneration: UInt64
+        fileprivate let readToken: UUID
         fileprivate let locationID: Int
         fileprivate let userSaveID: Int
         fileprivate let visibilitySnapshot: LocationRepository.VisibilitySnapshot
@@ -205,9 +339,10 @@ final class LocationDetailViewModel {
 
     // MARK: - Configuration
 
-    let mode: Mode
+    private(set) var mode: Mode
     private let repository: LocationRepository
     private let photoDataSource: any LocationDetailPhotoDataSource
+    private let readOnlyProjectionLoader: any ReadOnlyLocationProjectionLoading
     private let saveDetailsLoader: @Sendable (Int) async throws -> UserSaveDetailResponse
     private var hasCurrentSession: Bool {
         mode.isReadOnly || repository.isCurrentVisibilitySnapshot(storedVisibilitySnapshot)
@@ -220,6 +355,8 @@ final class LocationDetailViewModel {
         mode: Mode,
         repository: LocationRepository? = nil,
         photoDataSource: (any LocationDetailPhotoDataSource)? = nil,
+        readOnlyProjectionLoader: (any ReadOnlyLocationProjectionLoading)? = nil,
+        sceneInitiallyActive: Bool = true,
         saveDetailsLoader: @escaping @Sendable (Int) async throws -> UserSaveDetailResponse = { saveID in
             try await APIClient.shared.get("/api/locations/\(saveID)")
         }
@@ -235,15 +372,182 @@ final class LocationDetailViewModel {
         self.mode = mode
         self.repository = repository
         self.photoDataSource = photoDataSource ?? APIClientLocationDetailPhotoDataSource()
+        self.readOnlyProjectionLoader = readOnlyProjectionLoader ?? APIReadOnlyLocationProjectionDataSource()
+        self.isDetailSceneActive = sceneInitiallyActive
+        self.isReadOnlyProjectionSceneActive = sceneInitiallyActive
         self.saveDetailsLoader = saveDetailsLoader
     }
 
-    // MARK: - Photo Loading
+}
 
-    /// Loads photos for this location.
-    /// - Owner mode: fetches `/api/locations/{id}/photos`, with `currentLocation.photos` as fallback on failure.
-    /// - Read-only mode: uses inline photos from `SocialLocation`; if absent
-    ///   or expired, refreshes through the owner's public locations route.
+// MARK: - Read-only projections
+
+extension LocationDetailViewModel {
+
+    func invalidateReadOnlyProjection() {
+        guard mode.isReadOnly else { return }
+        isReadOnlyProjectionSceneActive = false
+        readOnlyProjectionGeneration &+= 1
+        readOnlyProjectionRequestID = nil
+        readOnlyProjection = nil
+        readOnlyProjectionLoadState = .idle
+    }
+
+    func activateReadOnlyProjectionRefresh(authService: (any TokenRefreshing)? = nil) {
+        guard mode.isReadOnly else { return }
+        if let authService { readOnlyAuthService = authService }
+        isReadOnlyProjectionSceneActive = true
+    }
+
+    func updateReadOnlyContext(_ context: ReadOnlyLocationContext) {
+        guard mode.isReadOnly else { return }
+        let updatedMode = Mode.readOnly(
+            socialLocationId: context.id,
+            ownerUsername: context.ownerUsername,
+            ownerDisplayName: context.ownerDisplayName,
+            inlinePhotos: context.photos,
+            source: context.source,
+            saverID: context.saverID
+        )
+        guard mode != updatedMode || currentLocation.id != context.location.id else { return }
+        invalidateReadOnlyProjection()
+        mode = updatedMode
+        currentLocation = context.location
+        photoLoadGeneration &+= 1
+        photos = DetailPhoto.fromLocationPhotos(context.photos)
+        isLoadingPhotos = true
+    }
+
+    func refreshReadOnlyProjection() async {
+        guard !Task.isCancelled else { return }
+        guard let request = beginReadOnlyProjectionRequest() else {
+            readOnlyProjection = nil
+            readOnlyProjectionLoadState = .idle
+            return
+        }
+        do {
+            let loader = readOnlyProjectionLoader
+            let response = try await withTimeout(seconds: 10) {
+                try await loader.load(
+                    locationID: request.locationID,
+                    saverID: request.saverID,
+                    source: request.source
+                )
+            }
+            if Task.isCancelled {
+                discardReadOnlyProjectionRequestIfCurrent(request)
+                return
+            }
+            if !completeReadOnlyProjection(response, for: request) {
+                discardReadOnlyProjectionRequestIfCurrent(request)
+            }
+        } catch {
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                discardReadOnlyProjectionRequestIfCurrent(request)
+                return
+            }
+            guard isCurrentReadOnlyProjectionRequest(request) else {
+                discardReadOnlyProjectionRequestIfCurrent(request)
+                return
+            }
+            Log.locations.error("Read-only projection refresh failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
+            _ = completeReadOnlyProjection(nil, for: request)
+        }
+    }
+
+    @discardableResult
+    func completeReadOnlyProjection(
+        _ response: ReadOnlyLocationProjectionResponse?,
+        for request: ReadOnlyLocationProjectionRequest
+    ) -> Bool {
+        guard !Task.isCancelled, isCurrentReadOnlyProjectionRequest(request) else { return false }
+        defer { readOnlyProjectionRequestID = nil }
+        guard let response else {
+            readOnlyProjection = nil
+            readOnlyProjectionLoadState = .failed
+            return true
+        }
+        let publicProjection: PublicLocationReadProjection?
+        var publicStatus = response.publicLocationStatus
+        if response.publicLocation?.id == request.locationID {
+            publicProjection = response.publicLocation
+        } else {
+            publicProjection = nil
+            if publicStatus == .available {
+                publicStatus = .failed
+                Log.locations.error("Public location projection failed; failure=invalidResponse")
+            }
+        }
+        let assessment: SiteAssessment?
+        let assessmentStatus: ReadOnlyProjectionEndpointStatus
+        if let saverID = request.saverID, (1...Int(Int32.max)).contains(saverID) {
+            assessment = response.siteAssessment
+            assessmentStatus = response.siteAssessmentStatus
+        } else {
+            assessment = nil
+            assessmentStatus = .unavailable
+        }
+        readOnlyProjection = ReadOnlyLocationProjection(
+            contactPerson: publicProjection?.contactPerson,
+            contactPhone: publicProjection?.contactPhone,
+            contacts: publicProjection?.contacts ?? [],
+            siteAssessment: assessment,
+            publicLocationStatus: publicStatus,
+            siteAssessmentStatus: assessmentStatus
+        )
+        readOnlyProjectionLoadState = .loaded
+        return true
+    }
+
+    func beginReadOnlyProjectionRequest() -> ReadOnlyLocationProjectionRequest? {
+        guard case .readOnly = mode, isReadOnlyProjectionSceneActive,
+              !Task.isCancelled, (1...Int(Int32.max)).contains(currentLocation.id) else { return nil }
+        let authContext = readOnlyAuthService?.requestContext()
+        if let authService = readOnlyAuthService {
+            guard let authContext, authService.isProtectedWorkAllowed(authContext) else { return nil }
+        }
+        readOnlyProjectionGeneration &+= 1
+        let request = ReadOnlyLocationProjectionRequest(
+            id: UUID(),
+            generation: readOnlyProjectionGeneration,
+            locationID: currentLocation.id,
+            saverID: mode.saverID,
+            source: mode.readOnlySource ?? .publicLocation,
+            authContext: authContext
+        )
+        readOnlyProjectionRequestID = request.id
+        readOnlyProjection = nil
+        readOnlyProjectionLoadState = .loading
+        return request
+    }
+
+    private func discardReadOnlyProjectionRequestIfCurrent(_ request: ReadOnlyLocationProjectionRequest) {
+        guard request.generation == readOnlyProjectionGeneration,
+              request.id == readOnlyProjectionRequestID else { return }
+        readOnlyProjectionRequestID = nil
+        readOnlyProjection = nil
+        readOnlyProjectionLoadState = .idle
+    }
+
+    private func isCurrentReadOnlyProjectionRequest(
+        _ request: ReadOnlyLocationProjectionRequest
+    ) -> Bool {
+        mode.isReadOnly
+            && isReadOnlyProjectionSceneActive
+            && (request.authContext.map { readOnlyAuthService?.isProtectedWorkAllowed($0) == true } ?? true)
+            && request.generation == readOnlyProjectionGeneration
+            && request.id == readOnlyProjectionRequestID
+            && request.locationID == currentLocation.id
+            && request.saverID == mode.saverID
+            && request.source == mode.readOnlySource
+    }
+
+}
+
+// MARK: - Photo loading and maintenance
+
+extension LocationDetailViewModel {
+    /// Loads owner photos, or read-only inline/public-profile photos.
     func loadPhotos() async {
         await loadPhotos(forEditGeneration: nil)
     }
@@ -287,11 +591,7 @@ final class LocationDetailViewModel {
                   photoLoadGeneration == generation,
                   appliedEditGeneration == editGeneration,
                   repository.isCurrentVisibilitySnapshot(session) else { return }
-            #if DEBUG
-            if ConfigLoader.shared.enableDebugLogging {
-                dlog("LocationDetailViewModel", "Failed to load photos")
-            }
-            #endif
+            Log.locations.error("Owner photo refresh failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
             photos = DetailPhoto.fromLocationPhotos(currentLocation.photos ?? [])
             isLoadingPhotos = false
         }
@@ -302,7 +602,7 @@ final class LocationDetailViewModel {
         generation: UInt64,
         editGeneration: UInt64?
     ) async {
-        guard case .readOnly(let socialId, let username, _, let inline) = mode else { return }
+        guard case .readOnly(let socialId, let username, _, let inline, _, _) = mode else { return }
         if useInlinePhotos, !inline.isEmpty {
             guard isCurrentPhotoLoad(generation, editGeneration: editGeneration) else { return }
             let inlineDetails = DetailPhoto.fromLocationPhotos(inline)
@@ -340,19 +640,11 @@ final class LocationDetailViewModel {
             if let match = locations.first(where: { $0.location.id == targetId }) {
                 photos = DetailPhoto.fromLocationPhotos(match.location.photos ?? [])
             } else {
-                #if DEBUG
-                if ConfigLoader.shared.enableDebugLogging {
-                    dlog("LocationDetailViewModel", "Location not found in public locations")
-                }
-                #endif
+                Log.locations.error("Public photo refresh failed; failure=locationNotFound")
             }
         } catch {
             guard isCurrentPhotoLoad(generation, editGeneration: editGeneration) else { return }
-            #if DEBUG
-            if ConfigLoader.shared.enableDebugLogging {
-                dlog("LocationDetailViewModel", "Failed to fetch public photos")
-            }
-            #endif
+            Log.locations.error("Public photo refresh failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
         }
         isLoadingPhotos = false
     }
@@ -458,10 +750,14 @@ final class LocationDetailViewModel {
         try await Task.sleep(nanoseconds: nanoseconds)
     }
 
-    // MARK: - User Save Details
+}
 
-    /// Loads the wrapped `UserSave` payload (owner mode only). Provides
-    /// creator info shown next to the "Added" date in the header.
+// MARK: - User save details
+
+extension LocationDetailViewModel {
+
+    /// Loads the wrapped `UserSave` payload (owner mode only). This response
+    /// authorizes owner detail fields and provides creator information.
     func loadUserSaveDetails() async {
         let recoveringEdit = requiresEditRefresh
             || verifiedUncertainEditRevision != repository.uncertainEditRevision(for: currentLocation)
@@ -482,10 +778,17 @@ final class LocationDetailViewModel {
 
     func invalidateSavedLocationAccess() {
         guard !mode.isReadOnly else { return }
+        isDetailSceneActive = false
+        detailLifecycleGeneration &+= 1
         detailRequestGeneration &+= 1
         isSavedLocationAccessVerified = false
         userSaveDetails = nil
         isLoadingDetails = false
+    }
+
+    /// Called only by the active-scene refresh, before it starts a read.
+    func activateSavedLocationAccessRefresh() {
+        isDetailSceneActive = true
     }
 
     private func loadUserSaveDetails(forEditGeneration expected: UInt64?) async {
@@ -501,11 +804,7 @@ final class LocationDetailViewModel {
         } catch {
             guard !Task.isCancelled else { return }
             guard completeUserSaveDetails(nil, for: request) else { return }
-            #if DEBUG
-            if ConfigLoader.shared.enableDebugLogging {
-                dlog("LocationDetailViewModel", "Failed to load save details")
-            }
-            #endif
+            Log.locations.error("Owner detail refresh failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
         }
     }
 
@@ -513,7 +812,7 @@ final class LocationDetailViewModel {
     /// be exercised without making a network request.
     func beginUserSaveDetailsRequest() -> UserSaveDetailsRequest? {
         detailRequestGeneration &+= 1
-        guard !mode.isReadOnly, hasCurrentSession else {
+        guard !mode.isReadOnly, isDetailSceneActive, hasCurrentSession else {
             isSavedLocationAccessVerified = false
             userSaveDetails = nil
             isLoadingDetails = false
@@ -528,6 +827,8 @@ final class LocationDetailViewModel {
         isLoadingDetails = true
         return UserSaveDetailsRequest(
             generation: detailRequestGeneration,
+            lifecycleGeneration: detailLifecycleGeneration,
+            readToken: repository.beginDetailRead(locationID: currentLocation.id, saveID: userSaveId),
             locationID: currentLocation.id,
             userSaveID: userSaveId,
             visibilitySnapshot: repository.visibilitySnapshot(),
@@ -543,10 +844,19 @@ final class LocationDetailViewModel {
         for request: UserSaveDetailsRequest
     ) -> Bool {
         guard detailRequestGeneration == request.generation,
+              isDetailSceneActive,
+              detailLifecycleGeneration == request.lifecycleGeneration,
               currentLocation.id == request.locationID,
               currentLocation.userSaveId == request.userSaveID else { return false }
         defer { isLoadingDetails = false }
         guard repository.isCurrentVisibilitySnapshot(request.visibilitySnapshot) else {
+            isSavedLocationAccessVerified = false
+            userSaveDetails = nil
+            return false
+        }
+        guard repository.isCurrentDetailRead(
+            request.readToken, locationID: request.locationID, saveID: request.userSaveID
+        ) else {
             isSavedLocationAccessVerified = false
             userSaveDetails = nil
             return false
@@ -571,8 +881,11 @@ final class LocationDetailViewModel {
             since: request.visibilitySnapshot
         )
         var location = currentLocation
-        if let validDetails,
-           requiresEditRefresh || verifiedUncertainEditRevision != request.uncertainEditRevision {
+        if let validDetails {
+            // The owner detail endpoint is the authoritative, server-redacted
+            // projection. Replace list/cached fields on every successful read,
+            // not only after uncertain edits, so omitted or redacted values
+            // cannot linger in the detail UI.
             location = repository.applyLocationUpdate(
                 validDetails.unwrappedLocation, for: location, since: request.visibilitySnapshot
             )
@@ -597,6 +910,7 @@ extension LocationDetailViewModel {
         detailRequestGeneration &+= 1
         appliedEditGeneration &+= 1
         photoLoadGeneration &+= 1
+        editLifecycleGeneration = isDetailSceneActive ? detailLifecycleGeneration : nil
         guard hasCurrentSession else {
             isSavedLocationAccessVerified = false
             userSaveDetails = nil
@@ -608,7 +922,7 @@ extension LocationDetailViewModel {
         requiresEditRefresh = true
         isSavedLocationAccessVerified = false
         userSaveDetails = nil
-        isLoadingDetails = true
+        isLoadingDetails = isDetailSceneActive
         var location = currentLocation
         location.photos = nil
         currentLocation = location
@@ -623,6 +937,7 @@ extension LocationDetailViewModel {
         detailRequestGeneration &+= 1
         appliedEditGeneration &+= 1
         photoLoadGeneration &+= 1
+        editLifecycleGeneration = isDetailSceneActive ? detailLifecycleGeneration : nil
         let previous = storedLocation
         guard hasCurrentSession, updated.id == previous.id,
               updated.userSaveId == nil || previous.userSaveId == nil
@@ -632,16 +947,19 @@ extension LocationDetailViewModel {
         }
         var result = updated
         if result.userSaveId == nil { result.userSaveId = previous.userSaveId }
-        isLoadingDetails = true
+        isLoadingDetails = isDetailSceneActive
         currentLocation = result
         return appliedEditGeneration
     }
 
     /// Only the latest recorded edit may start a detail or photo reload.
     func reloadEdited(_ generation: UInt64) async {
-        guard appliedEditGeneration == generation, hasCurrentSession else { return }
+        guard appliedEditGeneration == generation, hasCurrentSession,
+              mode.isReadOnly || (isDetailSceneActive && editLifecycleGeneration == detailLifecycleGeneration)
+        else { return }
         await loadUserSaveDetails(forEditGeneration: generation)
         guard appliedEditGeneration == generation, hasCurrentSession,
+              mode.isReadOnly || (isDetailSceneActive && editLifecycleGeneration == detailLifecycleGeneration),
               !requiresEditRefresh else { return }
         await loadPhotos(forEditGeneration: generation)
     }

@@ -112,7 +112,10 @@ struct PublicProfileView: View {
                 locationDetailView: LocationDetailView(
                     socialLocation: socialLocation,
                     ownerUsername: username,
-                    ownerDisplayName: profile?.name ?? username
+                    ownerDisplayName: profile?.name ?? username,
+                    source: followStatus?.isFollowing == true && followStatus?.requestPending != true
+                        ? .friend : .publicLocation,
+                    saverID: profile?.id
                 )
             )
         }
