@@ -770,6 +770,20 @@ nonisolated struct UserSaveResponse: Codable {
 
 // MARK: - Update Location Request
 
+/// Complete metadata for one existing photo in a location PATCH.
+nonisolated struct PhotoMetadataUpdate: Codable {
+    let id: Int
+    let caption: String?
+    let isPrimary: Bool
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(caption, forKey: .caption)
+        try container.encode(isPrimary, forKey: .isPrimary)
+    }
+}
+
 /// Request body for PATCH /api/locations/{id}
 /// Combines Location fields AND UserSave fields in a single request
 nonisolated struct UpdateLocationRequest: Codable {
@@ -811,6 +825,7 @@ nonisolated struct UpdateLocationRequest: Codable {
     var expectedVisibilityVersion: Int?
     var expectedUserSaveId: Int?
     var expectedVisibilityPolicy: LocationVisibilityPolicy?
+    var photos: [PhotoMetadataUpdate]?
 
     enum NullableField: Hashable {
         case rating, productionNotes, entryPoint, parking, access, indoorOutdoor, details, operatingHours, contactPerson, contactPhone, restrictions, tags
@@ -852,7 +867,7 @@ nonisolated struct UpdateLocationRequest: Codable {
         case name, rating, type, productionDate, productionNotes, entryPoint, parking, access
         case indoorOutdoor, isPermanent, details, street, number, city, state, zipcode, tags
         case isFavorite, personalRating, color, visibility, expectedVisibilityVersion, expectedUserSaveId
-        case expectedVisibilityPolicy
+        case expectedVisibilityPolicy, photos
         case operatingHours, contactPerson, contactPhone, permitRequired, permitCost, restrictions, siteAssessment
     }
 
@@ -945,6 +960,7 @@ nonisolated struct UpdateLocationRequest: Codable {
         try container.encodeIfPresent(expectedVisibilityVersion, forKey: .expectedVisibilityVersion)
         try container.encodeIfPresent(expectedUserSaveId, forKey: .expectedUserSaveId)
         try container.encodeIfPresent(expectedVisibilityPolicy, forKey: .expectedVisibilityPolicy)
+        try container.encodeIfPresent(photos, forKey: .photos)
     }
 }
 
@@ -1008,6 +1024,7 @@ extension UpdateLocationRequest {
             LocationVisibilityPolicy.self,
             forKey: .expectedVisibilityPolicy
         )
+        photos = try container.decodeIfPresent([PhotoMetadataUpdate].self, forKey: .photos)
     }
 }
 

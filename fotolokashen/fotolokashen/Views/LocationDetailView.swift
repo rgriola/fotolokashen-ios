@@ -55,6 +55,7 @@ struct LocationDetailView: View {
     @State private var showCreatorProfile = false
     @State private var showingShareManagement = false
     @AccessibilityFocusState private var isShareTriggerFocused: Bool
+    @AccessibilityFocusState private var isEditTriggerFocused: Bool
 
     // =========================================================================
     // MARK: - Initializers
@@ -268,6 +269,7 @@ struct LocationDetailView: View {
                                 ? Text("Wait for location details to finish loading.")
                                 : Text("Change location details and visibility.")
                         )
+                        .accessibilityFocused($isEditTriggerFocused)
                     }
                 }
             }
@@ -275,7 +277,9 @@ struct LocationDetailView: View {
         // ---------------------------------------------------------------------
         // Sheets
         // ---------------------------------------------------------------------
-        .sheet(isPresented: $showingEditView) {
+        .sheet(isPresented: $showingEditView, onDismiss: {
+            isEditTriggerFocused = true
+        }) {
             // Edit location sheet (owner mode)
             EditLocationView(
                 location: currentLocation,
@@ -297,6 +301,9 @@ struct LocationDetailView: View {
                     viewModel.photos = []
                     viewModel.isLoadingPhotos = true
                     Task { await viewModel.reloadEdited(generation) }
+                },
+                onPhotoAdditionsChanged: {
+                    Task { await viewModel.loadPhotos() }
                 }
             )
         }
@@ -371,10 +378,12 @@ struct LocationDetailView: View {
                         Image(systemName: AppIcons.mapPin)
                             .foregroundStyle(Color.destructive)
                             .padding(.top, 2)
+                            .accessibilityHidden(true)
 
                         postalAddressBlock
                     }
                 }
+                .accessibilityHint("Shows this location on the map.")
                 .buttonStyle(PlainButtonStyle())
             }
 

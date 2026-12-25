@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreLocation
 import SwiftUI
+import UIKit
 
 /// Camera view with native-style zoom dial, tap-to-focus, exposure control, GPS badge,
 /// and multi-photo session support with disk-backed storage.
@@ -47,6 +48,7 @@ struct CameraView: View {
     @State private var isTransitioningToForm = false
 
     // Callbacks
+    var photoSelectionLimit: Int = ConfigLoader.maxPhotosPerLocation
     var onSessionComplete: (([SessionCapture]) -> Void)?
     var onLibraryPhotosPicked: (([PipelinePhoto]) -> Void)?
 
@@ -121,6 +123,7 @@ struct CameraView: View {
                         CameraHUDIconButton(systemImage: AppIcons.close, label: "Close camera") {
                             dismiss()
                         }
+                        .accessibilityHint("Closes the camera without adding captured photos.")
 
                         // Flash mode button — Apple-style top bar (B4)
                         if !cameraService.isUsingFrontCamera {
@@ -132,6 +135,7 @@ struct CameraView: View {
                                 cameraService.cycleFlashMode()
                             }
                             .accessibilityValue(flashModeAccessibilityValue)
+                            .accessibilityHint("Cycles the flash between auto, on, and off.")
                         }
 
                         Spacer()
@@ -164,6 +168,9 @@ struct CameraView: View {
                             .background(Color.brand)
                             .clipShape(Capsule())
                         }
+                        .accessibilityLabel("Done")
+                        .accessibilityValue("\(session.sessionCaptures.count) photos captured")
+                        .accessibilityHint("Adds the captured photos to the location and closes the camera.")
                         .accessibilityShowsLargeContentViewer {
                             Text("Done (\(session.sessionCaptures.count))")
                         }
@@ -209,7 +216,13 @@ struct CameraView: View {
                     if !session.sessionCaptures.isEmpty {
                         CameraThumbnailStrip(
                             captures: session.sessionCaptures,
-                            onRemove: { session.removeCapture($0) }
+                            onRemove: { capture in
+                                session.removeCapture(capture)
+                                UIAccessibility.post(
+                                    notification: .announcement,
+                                    argument: String(localized: "Photo removed")
+                                )
+                            }
                         )
                         .padding(.leading, geo.safeAreaInsets.leading)
                         .padding(.trailing, geo.safeAreaInsets.trailing)
@@ -253,6 +266,7 @@ struct CameraView: View {
                         ) {
                             showLibraryPicker = true
                         }
+                        .accessibilityHint("Opens the photo library.")
 
                         // Capture button with count badge
                         ZStack(alignment: .topTrailing) {
@@ -268,17 +282,18 @@ struct CameraView: View {
                             }
                             .accessibilityLabel("Take photo")
                             .accessibilityValue(captureCountAccessibilityValue)
+                            .accessibilityHint("Takes one photo and adds it to the capture session.")
                             .accessibilityShowsLargeContentViewer {
                                 Label("Take photo", systemImage: AppIcons.cameraFill)
                             }
-                            .disabled(session.isCaptureDisabled || isCaptureInFlight)
+                            .disabled(session.isCaptureDisabled || session.sessionCaptures.count >= photoSelectionLimit || isCaptureInFlight)
                             .opacity(session.isWritingToDisk || isCaptureInFlight ? 0.6 : 1.0)
 
                             // Photo count badge
                             if !session.sessionCaptures.isEmpty {
-                                let isAtLimit = session.sessionCaptures.count >= Self.maxSessionPhotos
+                                let isAtLimit = session.sessionCaptures.count >= photoSelectionLimit
                                 Text(isAtLimit
-                                     ? "\(session.sessionCaptures.count)/\(Self.maxSessionPhotos)"
+                                     ? "\(session.sessionCaptures.count)/\(photoSelectionLimit)"
                                      : "\(session.sessionCaptures.count)")
                                     .font(.caption.bold())
                                     .dynamicTypeSize(...CameraHUD.maxDynamicTypeSize)
@@ -308,6 +323,7 @@ struct CameraView: View {
                         ) {
                             cameraService.switchCamera()
                         }
+                        .accessibilityHint("Switches between the front and rear cameras.")
                     }
                     .padding(.bottom, geo.safeAreaInsets.bottom + 20)
                 }
@@ -321,7 +337,7 @@ struct CameraView: View {
             Text(errorMessage)
         }
         .sheet(isPresented: $showLibraryPicker) {
-            PhotoPickerView(selectionLimit: ConfigLoader.maxPhotosPerLocation) { [self] photos in
+            PhotoPickerView(selectionLimit: max(1, photoSelectionLimit)) { [self] photos in
                 guard !photos.isEmpty else { return }
                 withAnimation(.easeIn(duration: 0.4), completionCriteria: .logicallyComplete) {
                     isTransitioningToForm = true
@@ -351,6 +367,10 @@ struct CameraView: View {
                 // Clear so cameraService is ready for the next shot.
                 cameraService.capturedImage = nil
                 cameraService.capturedPhotoData = nil
+                UIAccessibility.post(
+                    notification: .announcement,
+                    argument: "Photo captured. \(session.sessionCaptures.count) of \(photoSelectionLimit) photos."
+                )
             }
         }
         .onChange(of: cameraService.errorMessage) { _, newValue in
@@ -375,7 +395,7 @@ struct CameraView: View {
 
     private var captureCountAccessibilityValue: String {
         let count = session.sessionCaptures.count
-        return "\(count) of \(Self.maxSessionPhotos) photos"
+        return "\(count) of \(photoSelectionLimit) photos"
     }
 
     private var countBadgeSize: CGFloat {
@@ -537,7 +557,8 @@ struct CameraView: View {
     }
 
     private func capturePhoto() {
-        guard !session.isCaptureDisabled, !isCaptureInFlight else { return }
+        guard !session.isCaptureDisabled, session.sessionCaptures.count < photoSelectionLimit,
+              !isCaptureInFlight else { return }
         isCaptureInFlight = true
         cameraService.errorMessage = nil
         cameraService.capturePhoto()

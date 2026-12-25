@@ -1,7 +1,7 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 24, 2026, 1:15 AM EST
-**Status:** Phase 1 in progress
+**Last updated:** December 24, 2026, 6:38 PM EST
+**Status:** Phase 3 implementation is complete; device and web checks remain pending. Phase 4 photo-management code and focused tests are complete; live and device verification remain pending.
 
 ## Goal and scope
 
@@ -42,25 +42,25 @@ The iOS notes describe current implementation, not completed parity.
 | --- | --- | --- | --- |
 | Location name | Required / required | Yes | Nonempty, max 50; iOS supports it. |
 | Type | Required / required | Yes | Web filters admin-only types by role; iOS create/edit currently use standard types. |
-| Address and coordinates | Selected location / read-only | Yes, with map navigation | Create requires address, place ID and `lat`/`lng`; iOS currently requires photo GPS. Manual photo-location correction is Phase 2, not photo-optional map creation. |
+| Address and coordinates | Selected location / read-only | Yes, with map navigation | Create requires address, place ID and `lat`/`lng`; iOS photo-first creation now supports photo-GPS correction or manual selection. Photo-optional map creation remains deferred. |
 | Production date | Optional / optional | If set | Calendar day `YYYY-MM-DD`; clear with null. iOS already models calendar dates. |
-| Production notes | Optional / optional | If set | Max 2,000; empty text or null clears. iOS edits it but does not collect it on create. |
-| Tags | Optional / optional | If present | Max 20, each 1–25 UTF-16 units; web control rejects exact duplicates and permits ASCII letters, numbers, whitespace and hyphens. `[]` clears. iOS edit matches these rules; create still needs a control. |
-| Environment | Optional / optional | If set | `indoor`, `outdoor`, `both` or null; iOS supports editing, not creation. The editor displays and preserves an unchanged unsupported legacy value, including when a user reselects it. |
-| Contact person | Optional / optional | If authorized | Max 100; empty text or null clears. iOS detail supports it, forms do not. |
-| Contact phone | Optional / optional | If authorized; callable on web | Text, max 50; empty text or null clears. iOS detail supports it, forms do not. |
-| Permit required | Optional / optional | Yes/no when present | Boolean; `false` must be preserved. iOS detail currently only shows yes; forms need controls. |
-| Permit cost | Optional / optional | When greater than zero | Nonnegative finite number; null clears and zero must be preserved. iOS detail supports it; forms need controls. |
-| Restrictions | Optional / optional | If set | Max 2,000; empty text or null clears. iOS detail supports it; forms do not. |
-| Lighting | When assessment available / same | If authorized and set | `siteAssessment.lighting`, max 2,000. iOS has model support but no form or detail control. |
-| Power | When assessment available / same | If authorized and set | `siteAssessment.power`, max 2,000. iOS has model support but no form or detail control. |
-| Facilities | When assessment available / same | If authorized and set | `siteAssessment.facilities`, max 2,000. iOS has model support but no form or detail control. |
-| Camera department | When assessment available / same | If authorized and set | `siteAssessment.camera`, max 2,000. iOS has model support but no form or detail control. |
-| Lodging | When assessment available / same | If authorized and set | `siteAssessment.lodging`, max 2,000. iOS has model support but no form or detail control. |
-| Parking | Optional / optional | If set | Web form max 200; iOS edits and displays it but does not collect it on create. Preserve unchanged legacy over-limit text. |
-| Entry point | Optional / optional | If set | Web form max 200; iOS edits and displays it but does not collect it on create. Preserve unchanged legacy over-limit text. |
-| Access | Optional / optional | If set | Web form max 200; iOS edits and displays it but does not collect it on create. Preserve unchanged legacy over-limit text. |
-| Operating hours | Optional / optional | If set | Max 500; iOS detail supports it, forms do not. |
+| Production notes | Optional / optional | If set | Max 2,000; empty text or null clears. iOS create and edit collect it. |
+| Tags | Optional / optional | If present | Max 20, each 1–25 UTF-16 units; web control rejects exact duplicates and permits ASCII letters, numbers, whitespace and hyphens. `[]` clears. iOS create and edit match these rules. |
+| Environment | Optional / optional | If set | `indoor`, `outdoor`, `both` or null; iOS create and edit support it. The editor preserves an unchanged unsupported legacy value. |
+| Contact person | Optional / optional | If authorized | Max 100; empty text or null clears. iOS create and edit collect it. |
+| Contact phone | Optional / optional | If authorized; callable on web | Text, max 50; empty text or null clears. iOS create and edit collect it. |
+| Permit required | Optional / optional | Yes/no when present | Boolean; `false` must be preserved. iOS create and edit collect it. |
+| Permit cost | Optional / optional | When greater than zero | Nonnegative finite number; null clears and zero must be preserved. iOS create and edit collect it. |
+| Restrictions | Optional / optional | If set | Max 2,000; empty text or null clears. iOS create and edit collect it. |
+| Lighting | When assessment available / same | If authorized and set | `siteAssessment.lighting`, max 2,000. iOS create exposes it only when the server confirms global availability; detail parity remains future work. |
+| Power | When assessment available / same | If authorized and set | `siteAssessment.power`, max 2,000. iOS create exposes it only when the server confirms global availability; detail parity remains future work. |
+| Facilities | When assessment available / same | If authorized and set | `siteAssessment.facilities`, max 2,000. iOS create exposes it only when the server confirms global availability; detail parity remains future work. |
+| Camera department | When assessment available / same | If authorized and set | `siteAssessment.camera`, max 2,000. iOS create exposes it only when the server confirms global availability; detail parity remains future work. |
+| Lodging | When assessment available / same | If authorized and set | `siteAssessment.lodging`, max 2,000. iOS create exposes it only when the server confirms global availability; detail parity remains future work. |
+| Parking | Optional / optional | If set | Web form max 200; iOS create, edit and detail support it. The same value is used in the nested assessment when enabled. Preserve unchanged legacy over-limit text. |
+| Entry point | Optional / optional | If set | Web form max 200; iOS create, edit and detail support it. The same value is used in the nested assessment when enabled. Preserve unchanged legacy over-limit text. |
+| Access | Optional / optional | If set | Web form max 200; iOS create, edit and detail support it. The same value is used in the nested assessment when enabled. Preserve unchanged legacy over-limit text. |
+| Operating hours | Optional / optional | If set | Max 500; iOS create, edit and detail support it. The same value is used in the nested assessment when enabled. |
 | Best time of day | Not in current forms | If set | Existing iOS detail supports it; preserve existing values. |
 | Shared contacts | Not in current forms | If returned and authorized | Name, role, email, phone and notes; do not infer availability from an absent or redacted response. |
 | Creator, dates and IDs | Not editable fields | Saved-by, created, modified, saved, location ID and place ID where returned | Owner models retain separate created, modified and per-save dates; detail UI and other response paths still need review. Avoid confusing location and save identifiers. |
@@ -137,7 +137,8 @@ Showing these dates in the detail UI remains Phase 5 work.
 Photo-first creation sends the geocoded street name and street number as
 separate fields, matching the web contract. The create request can also
 represent optional favorite and permanent flags without dropping `false`;
-creation controls and additional field wiring remain Phase 2 work.
+the photo-first create screen now collects these fields and sends them through the
+web create contract. Device testing passed; field-by-field web verification remains.
 The existing iOS tag editor matches web character, duplicate and trimming
 rules for changed tags. It preserves untouched legacy tags on unrelated edits.
 The environment picker retains the original unsupported value as an option;
@@ -161,7 +162,9 @@ refresh remain future work.
 Visibility success, conflict and timeout tests now exercise the editor, repository,
 service and HTTP client together using stubbed transport responses. They verify
 that a failed audience change remains unconfirmed and is not replayed or
-followed by photo deletion. A live cross-platform integration test is still needed.
+followed by photo deletion. The user reports that device testing in the
+development environment works as expected. Field-by-field cross-platform
+round trips remain to be verified as the UI phases are implemented.
 Share resolution now accepts the web's coordinate-free anonymous preview.
 Map navigation performs a separate, authenticated, no-cache resolution and
 requires the server's full projection; a preview alone never authorizes a pin.
@@ -181,64 +184,113 @@ connected to the UI; future consumers must invalidate snapshots when access or
 the current session changes. Social saver identifiers are user IDs, not save
 IDs. Construct change-only assessment PATCH bodies instead of replaying a read
 snapshot.
-Remaining Phase 1 work includes completing field and clearing coverage,
-end-to-end conflict and uncertain-response testing, and cross-platform
-integration. Visibility policy fencing also requires a backend that enforces
-the policy precondition; mixed-version deployments are unsafe. Safeguarding
-partial cached locations and wiring fields into workflows remain future work.
-Do not treat model support as completed UI parity.
+Phase 1 field and clearing coverage, conflict and uncertain-response tests are
+complete. The CodeQL workflow successfully analyzed commit `a6a62118` on the
+Phase 1 branch and uploaded its results; no open CodeQL alerts were returned.
+The `protect main` code-scanning rule remains pending because `main` does not
+contain the custom CodeQL workflow. Restore the workflow on `main` and verify a
+main-branch scan before requiring that rule. Cross-platform field round trips,
+partial cached-location safeguards and wiring fields into workflows remain
+future work. Visibility policy fencing also requires a backend that enforces
+the policy precondition; mixed-version deployments are unsafe. Do not treat
+model support as completed UI parity.
 
 - [x] Complete a field-by-field matrix against the current web forms and API,
       including permissions, validation, create/edit/display and clear behavior.
-- [ ] Extend create/update request and location response models for all required
+- [x] Extend create/update request and location response models for all required
       web fields, without emitting assessment fields when unavailable.
-- [ ] Represent omitted, explicitly cleared and set PATCH values correctly;
+- [x] Represent omitted, explicitly cleared and set PATCH values correctly;
       preserve unrelated fields, zero costs, false flags and empty tags.
-- [ ] Preserve calendar-day production dates and `lat`/`lng` API naming.
-- [ ] Preserve save-ID/version visibility concurrency and refresh after conflicts;
+- [x] Preserve calendar-day production dates and `lat`/`lng` API naming.
+- [x] Preserve save-ID/version visibility concurrency and refresh after conflicts;
       never replay an uncertain privacy change automatically.
-- [ ] Add focused encoding, decoding and form-state tests for boundary and
+- [x] Add focused encoding, decoding and form-state tests for boundary and
       round-trip behavior, including gated and redacted assessment data.
-- [ ] Before Phase 1 ends, re-enable the iOS `codeql.yml` workflow and restore
-      the CodeQL code-scanning rule in the `protect main` ruleset. Its previous
-      thresholds were errors for alerts and high or higher for security alerts.
+- [x] Run CodeQL on the Phase 1 branch and verify the analysis upload.
+- [ ] Restore the CodeQL workflow on `main`, verify a main-branch scan, then
+      restore the `protect main` code-scanning rule with errors for alerts and
+      high or higher for security alerts.
 
 **Exit:** Contract tests cover every in-scope field and clearing semantics;
 cross-platform round trips are verified once UI and integration phases are ready.
 
 ## Phase 2: Photo-first creation
 
-- [ ] Build shared native form sections following web layout and validation.
-- [ ] Add web create fields, optional production notes and tags; remove the
-      iOS-only requirement for location details.
-- [ ] Retain camera/library creation and require at least one photo.
-- [ ] Support correcting or manually selecting photo location when needed.
-- [ ] Keep entered data and give actionable feedback on validation/upload errors.
-- [ ] Gate assessments on server availability and permissions.
+- [x] Keep photo-first creation in its native create screen, matching web field
+      grouping and validation. Defer the combined create/edit/detail form.
+- [x] Add web create fields, optional production notes and tags; make location
+      details optional.
+- [x] Retain camera/library creation and require at least one photo.
+- [x] Support correcting or manually selecting photo location when needed.
+- [x] Keep entered data and give actionable feedback on validation/upload errors.
+- [x] Gate assessment controls and payload on confirmed server availability;
+      failed checks do not block ordinary creation.
+- [x] Verify the photo-first create flow on a development device.
+- [ ] Confirm the saved create fields on web.
 
 **Exit:** Create with every applicable web field on iOS, then verify on web.
 
 ## Phase 3: Editing
 
-- [ ] Reuse the shared form and add missing web fields.
-- [ ] Support clearing and safely preserving unchanged data.
-- [ ] Track form, tag and photo changes; confirm save/discard.
-- [ ] Remove personal-rating and location-caption controls from iOS UI without
-      deleting existing data; edit controls are removed, while other screens
-      still need review. Keep photo captions.
-- [ ] Preserve visibility concurrency and read-only location coordinates.
+- [x] Add missing web fields to the existing edit form. Defer a unified
+      create/edit/detail form as separately scoped.
+- [x] Support clearing and safely preserving unchanged data.
+- [x] Track form, tag and photo changes; confirm save/discard.
+- [x] Remove personal-rating and location-caption editing from this screen
+      without changing stored values; retain photo captions. Other screens
+      still need review.
+- [x] Preserve visibility concurrency and read-only location coordinates.
+- [ ] Verify save/discard behavior on device and cross-platform field round trips.
 
 **Exit:** Edits and clears round-trip across both platforms; discard makes no writes.
 
 ## Phase 4: Photo management
 
-- [ ] Add camera/library photos, edit captions, select primary and stage removal.
+- [x] Add camera/library photos, edit captions, select primary and stage removal.
 - [ ] Match current web limits, secure upload and signed-image behavior.
 - [ ] Handle partial uploads, deletes and interrupted saves with explicit,
       actionable recovery; do not claim all changes succeeded.
       Confirm end-to-end refresh after an uncertain metadata save and deletion.
+- [ ] Complete live backend, device and end-to-end Phase 4 acceptance checks.
 
 **Exit:** Changes survive refresh on both platforms, including recovery paths.
+
+**Code vs. verification status (updated 2026-12-24 18:38 EST):**
+
+- **Implemented:** Native editor camera/library additions use the authenticated
+  secure upload flow and staged association flow. The editor enforces the
+  25-photo limit, does not count pending staged deletions as freed capacity
+  until they are saved, supports staged removal, performs metadata PATCH
+  before staged photo deletions, and exposes retry/reconciliation UI for
+  uncertain additions and saves.
+- **Caption limit:** Existing-photo and staged-caption setters enforce the
+  web 100-unit limit with grapheme-safe truncation; editing other fields
+  leaves untouched existing captions over the limit unchanged.
+- **Camera cleanup:** Camera temporary-file cleanup failures surface generic,
+  accessible feedback instead of exposing cleanup-specific error details.
+- **Caption/primary mutation contract:** The verified web contract is
+  `PATCH /api/locations/{id}` with `photos: [{id, caption, isPrimary}]`.
+  Existing-photo rows omitted from `photos` remain unchanged. Native iOS
+  prepared metadata sends only changed existing-photo rows, each with the
+  complete desired caption and primary state, and orders demotions before
+  the single promotion. Staged additions send their caption through the
+  association POST rather than relying on a later caption-only mutation.
+- **Focused tests present:** Existing-photo caption/primary mutation and
+  demotion-before-promotion ordering, unchanged-row omission,
+  metadata-PATCH-before-delete/partial deletion behavior, editor photo
+  capacity and receipt states,
+  staged upload/association success and uncertainty, retry timing and
+  reconciliation.
+- **Pending verification:** Implementation and focused test coverage are in
+  place, but live backend, device and end-to-end checks remain pending.
+- **Pending backend confirmation:** The signed-image approved-host allowlist
+  is not yet confirmed by the backend.
+- **Pending process/recovery contract:** Uncertain staged addition association
+  and recovery do not survive process termination. A durable idempotency/status
+  contract for association and recovery is still needed.
+- **Pending device/recovery checks:** Phase 4 device and recovery behavior
+  remains unverified, including process-restart association reconciliation.
+  Phase 4 acceptance is not complete.
 
 ## Phase 5: Location detail
 

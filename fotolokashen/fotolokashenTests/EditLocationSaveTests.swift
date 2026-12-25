@@ -4,6 +4,26 @@ import XCTest
 
 nonisolated final class EditLocationSaveTests: XCTestCase {
     @MainActor
+    func testUnchangedPhotoMetadataIsOmittedFromPreparedPatch() throws {
+        let fixture = try PhotoSaveFixture()
+        let edit = fixture.makeEditor()
+        edit.photos = try JSONDecoder().decode([DetailPhoto].self, from: Data("""
+        [{"id":9,"imagekitFilePath":"a","caption":"Existing","isPrimary":true},
+         {"id":10,"imagekitFilePath":"b","caption":null,"isPrimary":false}]
+        """.utf8))
+        edit.isLoadingPhotos = false
+        edit.locationName = "Changed"
+        edit.markPhotoForDeletion(9)
+        let prepared = try XCTUnwrap(edit.beginSave())
+        XCTAssertEqual(prepared.photoIDs, [9])
+        XCTAssertNil(prepared.request.photos)
+        let data = try JSONEncoder().encode(prepared.request)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(body["name"] as? String, "Changed")
+        XCTAssertNil(body["photos"])
+    }
+
+    @MainActor
     func testVisibilitySaveWithoutPolicyFailsAndCannotReuseSnapshot() async throws {
         let response = try JSONDecoder().decode(UserSaveDetailResponse.self, from: versionedSaveResponse())
         let edit = EditLocationViewModel(location: response.userSave.unwrappedLocation)
@@ -277,205 +297,6 @@ nonisolated final class EditLocationSaveTests: XCTestCase {
         XCTAssertNil(edit.pendingConfirmedPartialLocation)
         XCTAssertEqual(fixture.calls, ["policy", "policy", "patch"])
         XCTAssertFalse(edit.canEdit)
-    }
-
-    @MainActor
-    func testMetadataSaveReconcilesFailedDeletionWithFreshPhotos() async throws {
-        let fixture = try PhotoSaveFixture()
-        fixture.failedPhoto = 9
-        fixture.patchResult.caption = "Confirmed metadata"
-        fixture.refreshResult?.caption = "Stale metadata"
-        let edit = fixture.makeEditor()
-        edit.locationName = "Changed"
-        edit.markPhotoForDeletion(9)
-        edit.markPhotoForDeletion(10)
-        let prepared = try XCTUnwrap(edit.beginSave())
-
-        let result = await edit.saveChanges(prepared)
-
-        XCTAssertEqual(result?.photos?.map(\.id), [11])
-        XCTAssertEqual(result?.caption, "Confirmed metadata")
-        XCTAssertFalse(edit.savePartiallyCompleted)
-        XCTAssertEqual(fixture.calls, ["delete:9", "delete:10", "patch", "refresh"])
-        XCTAssertNil(fixture.request?.visibility)
-    }
-
-    @MainActor
-    func testMetadataPatchFailureAfterStagedDeletionIsUnconfirmedPartial() async throws {
-        for deletionFails in [false, true] {
-            let fixture = try PhotoSaveFixture()
-            fixture.failedUpdate = true
-            fixture.failedPhoto = deletionFails ? 9 : nil
-            let edit = fixture.makeEditor()
-            edit.markPhotoForDeletion(9)
-            let prepared = try XCTUnwrap(edit.beginSave())
-
-            let result = await edit.saveChanges(prepared)
-
-            XCTAssertNil(result)
-            XCTAssertTrue(edit.savePartiallyCompleted)
-            XCTAssertEqual(edit.partialSaveStatus, .patchUnconfirmed)
-            XCTAssertNil(edit.pendingConfirmedPartialLocation)
-            XCTAssertEqual(edit.errorMessage, "PATCH failed")
-            XCTAssertEqual(fixture.calls, ["delete:9", "patch"])
-            XCTAssertFalse(edit.canEdit)
-            XCTAssertFalse(edit.canSave)
-            XCTAssertNil(edit.beginSave())
-            let repeated = await edit.saveChanges(prepared)
-            XCTAssertNil(repeated)
-            XCTAssertEqual(fixture.calls.filter { $0 == "patch" }.count, 1)
-        }
-    }
-
-    @MainActor
-    func testMetadataPatchFailureNeverUsesOriginalAsConfirmedPartial() async throws {
-        let fixture = try PhotoSaveFixture()
-        fixture.failedUpdate = true
-        let edit = fixture.makeEditor()
-        edit.markPhotoForDeletion(9)
-        let prepared = try XCTUnwrap(edit.beginSave())
-
-        let result = await edit.saveChanges(prepared)
-
-        XCTAssertNil(result)
-        XCTAssertTrue(edit.savePartiallyCompleted)
-        XCTAssertEqual(edit.partialSaveStatus, .patchUnconfirmed)
-        XCTAssertNil(edit.pendingConfirmedPartialLocation)
-        XCTAssertEqual(edit.errorMessage, "PATCH failed")
-        XCTAssertEqual(fixture.calls, ["delete:9", "patch"])
-        XCTAssertFalse(edit.canEdit)
-        XCTAssertFalse(edit.canSave)
-        XCTAssertNil(edit.beginSave())
-        let repeated = await edit.saveChanges(prepared)
-        XCTAssertNil(repeated)
-        XCTAssertEqual(fixture.calls.filter { $0 == "patch" }.count, 1)
-    }
-
-    @MainActor
-    func testMetadataPatchFailureWithoutDeletionsRequiresRefreshBeforeRetry() async throws {
-        let fixture = try PhotoSaveFixture()
-        fixture.failedUpdate = true
-        let edit = fixture.makeEditor()
-        edit.locationName = "Changed"
-        let prepared = try XCTUnwrap(edit.beginSave())
-
-        let result = await edit.saveChanges(prepared)
-
-        XCTAssertNil(result)
-        XCTAssertTrue(edit.savePartiallyCompleted)
-        XCTAssertEqual(edit.partialSaveStatus, .patchUnconfirmed)
-        XCTAssertNil(edit.pendingConfirmedPartialLocation)
-        XCTAssertEqual(edit.errorMessage, "PATCH failed")
-        XCTAssertEqual(fixture.calls, ["patch"])
-        XCTAssertFalse(edit.canEdit)
-        XCTAssertFalse(edit.canSave)
-        XCTAssertNil(edit.beginSave())
-        let repeated = await edit.saveChanges(prepared)
-        XCTAssertNil(repeated)
-        XCTAssertEqual(fixture.calls, ["patch"])
-    }
-
-    @MainActor
-    func testMetadataSaveRefreshFailureOrMismatchIsPartial() async throws {
-        for mismatch in ["failure", "identity", "version"] {
-            let fixture = try PhotoSaveFixture()
-            fixture.failedPhoto = 9
-            fixture.patchResult.caption = "Confirmed metadata"
-            switch mismatch {
-            case "failure": fixture.refreshResult = nil
-            case "identity": fixture.refreshResult?.userSaveId = 999
-            default: fixture.refreshResult?.visibilityVersion = 7
-            }
-            let edit = fixture.makeEditor()
-            edit.markPhotoForDeletion(9)
-            let prepared = try XCTUnwrap(edit.beginSave())
-            let result = await edit.saveChanges(prepared)
-            XCTAssertNil(result, mismatch)
-            XCTAssertTrue(edit.savePartiallyCompleted, mismatch)
-            XCTAssertEqual(edit.partialSaveStatus, .patchConfirmed, mismatch)
-            XCTAssertEqual(edit.pendingConfirmedPartialLocation?.caption, "Confirmed metadata", mismatch)
-            XCTAssertNil(edit.pendingConfirmedPartialLocation?.photos, mismatch)
-            XCTAssertFalse(edit.canSave, mismatch)
-        }
-    }
-
-    @MainActor
-    func testMetadataSaveWithRemainingOrUnavailablePhotosIsPartial() async throws {
-        for missingPhotos in [false, true] {
-            let fixture = try PhotoSaveFixture()
-            fixture.failedPhoto = 9
-            fixture.refreshResult = fixture.patchResult
-            if missingPhotos { fixture.refreshResult?.photos = nil }
-            let edit = fixture.makeEditor()
-            edit.markPhotoForDeletion(9)
-            let prepared = try XCTUnwrap(edit.beginSave())
-            _ = await edit.saveChanges(prepared)
-            XCTAssertTrue(edit.savePartiallyCompleted)
-            XCTAssertEqual(edit.partialSaveStatus, .patchConfirmed)
-            XCTAssertNil(edit.pendingConfirmedPartialLocation?.photos)
-        }
-    }
-
-    @MainActor
-    private final class PhotoSaveFixture {
-        let original: Location
-        var patchResult: Location
-        var refreshResult: Location?
-        var failedPhoto: Int?
-        var failedUpdate = false
-        var calls: [String] = []
-        var request: UpdateLocationRequest?
-        var pausePatch = false
-        var patchGate: CheckedContinuation<Void, Never>?
-        var onPatchStarted: (@MainActor () -> Void)?
-
-        init() throws {
-            func location(visibility: String, version: Int, photos: String) throws -> Location {
-                let json = """
-                {"userSave":{"id":201,"userId":301,"locationId":101,
-                 "visibility":"\(visibility)","visibilityVersion":\(version),
-                 "location":{"id":101,"name":"Spot","lat":1,"lng":2,
-                 "createdAt":"2026-01-01T00:00:00Z","photos":[\(photos)]}}}
-                """
-                return try JSONDecoder().decode(UserSaveDetailResponse.self, from: Data(json.utf8))
-                    .userSave.unwrappedLocation
-            }
-            let first = #"{"id":9,"imagekitFilePath":"a"}"#
-            let second = #"{"id":10,"imagekitFilePath":"b"}"#
-            let third = #"{"id":11,"imagekitFilePath":"c"}"#
-            original = try location(visibility: "following", version: 7, photos: "\(first),\(second),\(third)")
-            patchResult = try location(visibility: "private", version: 8, photos: "\(first),\(second),\(third)")
-            refreshResult = try location(visibility: "private", version: 8, photos: third)
-        }
-
-        func makeEditor() -> EditLocationViewModel {
-            EditLocationViewModel(location: original, saveOperations: .init(
-                policy: { _ in
-                    self.calls.append("policy")
-                    return .followers
-                },
-                update: { _, request in
-                    self.calls.append("patch")
-                    self.request = request
-                    if self.pausePatch {
-                        await withCheckedContinuation { continuation in
-                            self.patchGate = continuation
-                            self.onPatchStarted?()
-                        }
-                    }
-                    return self.failedUpdate ? nil : self.patchResult
-                },
-                deletePhoto: { id, _ in
-                    self.calls.append("delete:\(id)")
-                    return id != self.failedPhoto
-                },
-                refresh: { _ in
-                    self.calls.append("refresh")
-                    return self.refreshResult
-                },
-                updateError: { self.failedUpdate ? "PATCH failed" : nil }
-            ))
-        }
     }
 
     private func versionedSaveResponse() -> Data {
