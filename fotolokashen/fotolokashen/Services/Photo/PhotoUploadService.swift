@@ -194,6 +194,42 @@ final class PhotoUploadService: PhotoUploadServicing {
             throw error
         }
     }
+
+    /// Upload without associating, so an editor can retain the server's receipt
+    /// if the subsequent association has an uncertain outcome.
+    func stageEditorPhoto(
+        data: Data,
+        filename: String,
+        exif: EXIFMetadata?,
+        context: AuthRequestContext
+    ) async throws -> SecureUploadDetails {
+        try Task.checkCancellation()
+        guard APIClient.protectedWorkAllowed(context) else { throw LegalConsentError.unavailable }
+        let response = try await uploadSecurely(
+            data: data,
+            filename: filename,
+            uploadType: "location",
+            metadata: buildUploadMetadata(location: nil, exif: exif),
+            context: context
+        )
+        return response.upload
+    }
+
+    /// Associate a previously staged upload under the same authorization context.
+    func associateEditorPhoto(
+        _ upload: SecureUploadDetails,
+        locationId: Int,
+        caption: String?,
+        exif: EXIFMetadata?,
+        context: AuthRequestContext
+    ) async throws -> Photo {
+        try Task.checkCancellation()
+        guard APIClient.protectedWorkAllowed(context) else { throw LegalConsentError.unavailable }
+        let request = AssociatePhotoRequest.make(upload: upload, caption: caption, location: nil, exif: exif)
+        return try await APIClient.$originatingRequestContext.withValue(context) {
+            try await apiClient.post("/api/locations/\(locationId)/photos", body: request)
+        }
+    }
 }
 
 private extension PhotoUploadService {

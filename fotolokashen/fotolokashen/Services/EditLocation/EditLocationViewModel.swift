@@ -2,15 +2,25 @@
 //  EditLocationViewModel.swift
 //  fotolokashen
 //
-//  Phase 2a-3: form state + change tracking + save pipeline for `EditLocationView`.
+//  Form state, photo metadata drafts, and the save pipeline for `EditLocationView`.
 //
 //  Owns 16 published form fields, parsed tags, photo loading, and the multi-step
-//  save (visibility PATCH first when requested; otherwise photos first).
+//  save (metadata PATCH before staged photo deletions).
 //
 
 import Foundation
 import Observation
 import SwiftUI
+
+private struct PhotoMetadataDraftState {
+    struct CaptionDraft {
+        let value: String?
+    }
+
+    var captions: [Int: CaptionDraft] = [:]
+    var selectedPrimaryPhotoID: Int?
+    var hasCompleteMetadata = false
+}
 
 @Observable
 @MainActor
@@ -134,6 +144,10 @@ final class EditLocationViewModel {
     var photos: [DetailPhoto] = []
     var isLoadingPhotos: Bool = true
     var photosToDelete: [Int] = []
+    @ObservationIgnored private let photoAdditionModel: EditorPhotoAddModel
+    private var photoMetadataDraftState = PhotoMetadataDraftState()
+    @ObservationIgnored private var photoLoadInProgress = false
+    @ObservationIgnored private let fetchPhotos: @MainActor (Int) async throws -> PhotosResponse
 
     // MARK: - Save State
 
@@ -196,9 +210,17 @@ final class EditLocationViewModel {
 
     // MARK: - Init
 
-    init(location: Location, saveOperations: SaveOperations? = nil) {
+    init(
+        location: Location,
+        saveOperations: SaveOperations? = nil,
+        fetchPhotos: @escaping @MainActor (Int) async throws -> PhotosResponse = { locationID in
+            try await APIClient.shared.get("/api/locations/\(locationID)/photos?limit=100")
+        }
+    ) {
         self.location = location
         self.saveOperations = saveOperations ?? .production
+        self.fetchPhotos = fetchPhotos
+        self.photoAdditionModel = EditorPhotoAddModel(locationID: location.id)
         populateForm()
     }
 
@@ -217,11 +239,6 @@ final class EditLocationViewModel {
     /// retaining the exact original payload for untouched legacy tag values.
     private var tagsAreUnchanged: Bool {
         tagsText == originalTags.joined(separator: ", ") || parsedTags == originalTags
-    }
-
-    var canEdit: Bool {
-        !isSaving && !hasCompletedSave && !savePartiallyCompleted
-            && !requiresFreshVisibilitySelection && activeSaveID == nil
     }
 
     private static func hasValidTagCharacters(_ tag: String) -> Bool {
@@ -431,6 +448,9 @@ final class EditLocationViewModel {
         if !photosToDelete.contains(id) {
             photosToDelete.append(id)
         }
+        if photoMetadataDraftState.selectedPrimaryPhotoID == id {
+            photoMetadataDraftState.selectedPrimaryPhotoID = nil
+        }
     }
 
     func undoAllPhotoDeletions() {
@@ -537,15 +557,20 @@ final class EditLocationViewModel {
             return updated
         }
 
-        // Preserve the established ordering for edits that do not change visibility.
-        let deletionComplete = await deleteMarkedPhotos(prepared.photoIDs)
+        // A nil result cannot distinguish a rejected PATCH from one that committed
+        // without a usable response. Never delete or replay this draft in either case.
         guard let updated = await saveOperations.update(location, prepared.request) else {
             errorMessage = saveOperations.updateError()
+            if !prepared.photoIDs.isEmpty {
+                let recovery = "No staged photos were deleted. Close the editor and refresh the location before retrying."
+                errorMessage = [errorMessage, recovery].compactMap { $0 }.joined(separator: "\n")
+            }
             recordUnconfirmedPartialSave()
             return nil
         }
         hasCompletedSave = true
         guard !prepared.photoIDs.isEmpty else { return updated }
+        let deletionComplete = await deleteMarkedPhotos(prepared.photoIDs, from: updated)
         guard let refreshed = await saveOperations.refresh(updated),
               Self.confirmsPhotoRefresh(refreshed, after: updated) else {
             recordPartialSave(confirmed: updated)
@@ -579,10 +604,10 @@ final class EditLocationViewModel {
         savePartiallyCompleted = true
     }
 
-    private func deleteMarkedPhotos(_ photoIDs: [Int]) async -> Bool {
+    private func deleteMarkedPhotos(_ photoIDs: [Int], from updated: Location) async -> Bool {
         var allSucceeded = true
         for photoID in photoIDs {
-            let success = await saveOperations.deletePhoto(photoID, location)
+            let success = await saveOperations.deletePhoto(photoID, updated)
             if !success {
                 allSucceeded = false
                 #if DEBUG
@@ -593,6 +618,9 @@ final class EditLocationViewModel {
         return allSucceeded
     }
 
+}
+
+extension EditLocationViewModel {
     /// End this save's lock; bindings captured before or during it stay stale.
     func finishSave(_ prepared: PreparedSave) {
         guard activeSaveID == prepared.id else { return }
@@ -601,22 +629,140 @@ final class EditLocationViewModel {
         saveExecutionStarted = false
         isSaving = false
     }
+
+    /// Draft captions retain nil distinctly from an empty string.
+    func photoCaption(id: Int) -> String? {
+        if let draft = photoMetadataDraftState.captions[id] { return draft.value }
+        return photos.first(where: { $0.id == id })?.caption
+    }
+
+    var canEditPhotoMetadata: Bool {
+        canEdit && !isLoadingPhotos && photoMetadataDraftState.hasCompleteMetadata
+            && Set(photos.map(\.id)).count == photos.count
+            && photos.allSatisfy { $0.isPrimary != nil }
+    }
+
+    func setPhotoCaption(_ caption: String?, id: Int) {
+        guard canEditPhotoMetadata,
+              let photo = photos.first(where: { $0.id == id }),
+              !photosToDelete.contains(id),
+              !PhotoCaptionLimit.matches(caption, photoCaption(id: id)) else { return }
+        let clippedCaption = PhotoCaptionLimit.clipped(caption)
+        photoMetadataDraftState.captions[id] = PhotoCaptionLimit.matches(clippedCaption, photo.caption)
+            ? nil
+            : PhotoMetadataDraftState.CaptionDraft(value: clippedCaption)
+    }
+
+    /// A selection replaces every previously primary photo, including deletions.
+    func selectPrimaryPhoto(id: Int) {
+        guard canEditPhotoMetadata,
+              photos.contains(where: { $0.id == id }),
+              !photosToDelete.contains(id) else { return }
+        photoMetadataDraftState.selectedPrimaryPhotoID = id
+    }
+
+    func isPhotoPrimary(id: Int) -> Bool {
+        guard let photo = photos.first(where: { $0.id == id }) else { return false }
+        return photoMetadataDraftState.selectedPrimaryPhotoID.map { $0 == id } ?? (photo.isPrimary == true)
+    }
+
+    /// Also permits recovery when a refreshed list no longer contains a draft.
+    func discardPhotoMetadataEdits() {
+        guard canEdit else { return }
+        photoMetadataDraftState.captions.removeAll()
+        photoMetadataDraftState.selectedPrimaryPhotoID = nil
+    }
+
+    private var photoMetadataUpdates: [PhotoMetadataUpdate] {
+        let changed = photos.compactMap { photo -> PhotoMetadataUpdate? in
+            let caption = photoCaption(id: photo.id)
+            let primary = isPhotoPrimary(id: photo.id)
+            guard !PhotoCaptionLimit.matches(caption, photo.caption)
+                    || primary != (photo.isPrimary == true) else { return nil }
+            return PhotoMetadataUpdate(id: photo.id, caption: caption, isPrimary: primary)
+        }
+        return changed.filter { !$0.isPrimary } + changed.filter { $0.isPrimary }
+    }
+
+    private var photoMetadataIsValid: Bool {
+        guard !photoMetadataDraftState.captions.isEmpty
+                || photoMetadataDraftState.selectedPrimaryPhotoID != nil else { return true }
+        let ids = Set(photos.map(\.id))
+        return photoMetadataDraftState.hasCompleteMetadata && !isLoadingPhotos
+            && ids.count == photos.count && photos.allSatisfy({ $0.isPrimary != nil })
+            && photoMetadataDraftState.captions.keys.allSatisfy { ids.contains($0) }
+            && (photoMetadataDraftState.selectedPrimaryPhotoID.map {
+                ids.contains($0) && !photosToDelete.contains($0)
+            } ?? true)
+            && photoMetadataUpdates.filter(\.isPrimary).count <= 1
+    }
+
+    /// Refresh capacity and reconcile uncertain associations before staging more.
+    func refreshPhotoAdditions() async {
+        guard canEdit, !isLoadingPhotos else { return }
+        photoMetadataDraftState.hasCompleteMetadata = false
+        await photoAdditionModel.refresh()
+        if photoAdditionModel.errorMessage == nil, let refreshed = photoAdditionModel.serverPhotos {
+            photos = refreshed
+            photoMetadataDraftState.hasCompleteMetadata = true
+        }
+    }
+
+    @discardableResult
+    func stagePhotoAdditions(_ photos: [PipelinePhoto]) -> Int {
+        guard canEdit, !isLoadingPhotos else { return 0 }
+        return photoAdditionModel.add(photos)
+    }
+
+    func removePhotoAddition(id: UUID) {
+        guard canEdit else { return }
+        photoAdditionModel.remove(id: id)
+    }
+
+    func uploadPhotoAddition(id: UUID) async {
+        guard canEdit, !isLoadingPhotos else { return }
+        photoMetadataDraftState.hasCompleteMetadata = false
+        await photoAdditionModel.upload(id: id)
+    }
+
+    func setPhotoAdditionCaption(_ caption: String?, id: UUID) {
+        guard canEdit else { return }
+        photoAdditionModel.setCaption(caption, for: id)
+    }
+
+    var photoAdditions: [EditorPhotoAddModel.Item] { photoAdditionModel.items }
+    var photoAdditionError: String? { photoAdditionModel.errorMessage }
+    var isAddingPhotos: Bool { photoAdditionModel.isWorking }
+
+    var canEdit: Bool {
+        !isSaving && !hasCompletedSave && !savePartiallyCompleted
+            && !requiresFreshVisibilitySelection && activeSaveID == nil && !photoAdditionModel.isWorking
+    }
 }
 
 extension EditLocationViewModel {
     /// Load photos for this location.
     func loadPhotos() async {
+        guard canEdit, !photoLoadInProgress else { return }
+        photoLoadInProgress = true
+        isLoadingPhotos = true
+        photoMetadataDraftState.hasCompleteMetadata = false
+        let generation = editGeneration
+        defer {
+            photoLoadInProgress = false
+            isLoadingPhotos = false
+        }
         do {
-            let response: PhotosResponse = try await APIClient.shared.get(
-                "/api/locations/\(location.id)/photos"
-            )
+            let response = try await fetchPhotos(location.id)
+            guard canEdit, editGeneration == generation else { return }
             self.photos = response.photos
-            self.isLoadingPhotos = false
+            self.photoMetadataDraftState.hasCompleteMetadata = response.pagination.map {
+                $0.page == 1 && $0.total == response.photos.count
+            } ?? false
         } catch {
             #if DEBUG
             dlog("EditLocationViewModel", "Failed to load photos")
             #endif
-            self.isLoadingPhotos = false
         }
     }
 
@@ -651,13 +797,17 @@ extension EditLocationViewModel {
             || color != (location.color ?? "")
             || visibilityWasEdited
             || !photosToDelete.isEmpty
+            || !photoMetadataUpdates.isEmpty
+            || !photoMetadataIsValid
     }
 
     var canSave: Bool {
-        guard canEdit, !locationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard canEdit, !photoAdditionModel.hasPending,
+              !locationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return false
         }
         guard hasChanges else { return false }
+        guard photoMetadataIsValid else { return false }
         guard LimitedTextField.allCases.allSatisfy({ validationMessage(for: $0) == nil }) else { return false }
         guard webMetadataIsValid else { return false }
         let tags = parsedTags
@@ -798,6 +948,8 @@ extension EditLocationViewModel {
             expectedUserSaveId: visibilityWasEdited ? location.userSaveId : nil,
             expectedVisibilityPolicy: visibilityWasEdited ? visibilityPolicy : nil
         )
+        let photoUpdates = photoMetadataUpdates
+        request.photos = photoUpdates.isEmpty ? nil : photoUpdates
         Self.applyNullableText(
             productionNotes, original: location.productionNotes, field: .productionNotes,
             keyPath: \.productionNotes, to: &request

@@ -1,7 +1,7 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 24, 2026, 4:26 PM EST
-**Status:** Phase 3 edit implementation in progress; simulator tests pass, device and web checks pending
+**Last updated:** December 24, 2026, 6:38 PM EST
+**Status:** Phase 3 implementation is complete; device and web checks remain pending. Phase 4 photo-management code and focused tests are complete; live and device verification remain pending.
 
 ## Goal and scope
 
@@ -246,13 +246,51 @@ cross-platform round trips are verified once UI and integration phases are ready
 
 ## Phase 4: Photo management
 
-- [ ] Add camera/library photos, edit captions, select primary and stage removal.
+- [x] Add camera/library photos, edit captions, select primary and stage removal.
 - [ ] Match current web limits, secure upload and signed-image behavior.
 - [ ] Handle partial uploads, deletes and interrupted saves with explicit,
       actionable recovery; do not claim all changes succeeded.
       Confirm end-to-end refresh after an uncertain metadata save and deletion.
+- [ ] Complete live backend, device and end-to-end Phase 4 acceptance checks.
 
 **Exit:** Changes survive refresh on both platforms, including recovery paths.
+
+**Code vs. verification status (updated 2026-12-24 18:38 EST):**
+
+- **Implemented:** Native editor camera/library additions use the authenticated
+  secure upload flow and staged association flow. The editor enforces the
+  25-photo limit, does not count pending staged deletions as freed capacity
+  until they are saved, supports staged removal, performs metadata PATCH
+  before staged photo deletions, and exposes retry/reconciliation UI for
+  uncertain additions and saves.
+- **Caption limit:** Existing-photo and staged-caption setters enforce the
+  web 100-unit limit with grapheme-safe truncation; editing other fields
+  leaves untouched existing captions over the limit unchanged.
+- **Camera cleanup:** Camera temporary-file cleanup failures surface generic,
+  accessible feedback instead of exposing cleanup-specific error details.
+- **Caption/primary mutation contract:** The verified web contract is
+  `PATCH /api/locations/{id}` with `photos: [{id, caption, isPrimary}]`.
+  Existing-photo rows omitted from `photos` remain unchanged. Native iOS
+  prepared metadata sends only changed existing-photo rows, each with the
+  complete desired caption and primary state, and orders demotions before
+  the single promotion. Staged additions send their caption through the
+  association POST rather than relying on a later caption-only mutation.
+- **Focused tests present:** Existing-photo caption/primary mutation and
+  demotion-before-promotion ordering, unchanged-row omission,
+  metadata-PATCH-before-delete/partial deletion behavior, editor photo
+  capacity and receipt states,
+  staged upload/association success and uncertainty, retry timing and
+  reconciliation.
+- **Pending verification:** Implementation and focused test coverage are in
+  place, but live backend, device and end-to-end checks remain pending.
+- **Pending backend confirmation:** The signed-image approved-host allowlist
+  is not yet confirmed by the backend.
+- **Pending process/recovery contract:** Uncertain staged addition association
+  and recovery do not survive process termination. A durable idempotency/status
+  contract for association and recovery is still needed.
+- **Pending device/recovery checks:** Phase 4 device and recovery behavior
+  remains unverified, including process-restart association reconciliation.
+  Phase 4 acceptance is not complete.
 
 ## Phase 5: Location detail
 
