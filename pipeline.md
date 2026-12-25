@@ -1,9 +1,9 @@
 # Fotolokashen iOS — Photo Upload Pipeline
 
-### Updated: May 8, 2026
+### Updated: December 25, 2026
 
-> **Status**: All high-priority issues (L1–L5, C2, C5) from the original audit have been resolved in v1.6.0.  
-> This document now serves as the canonical architecture reference for the photo upload pipeline.  
+> **Status**: The original high-priority library/camera issues have been resolved and the app now uses one client photo pipeline.
+> This document is the canonical architecture reference for the current photo upload pipeline.
 > See `CHANGELOG.md` for implementation details.
 
 > **Purpose:** Document the current state of the two location-creation paths
@@ -29,8 +29,9 @@ Since the original pipeline.md (v1.4.1), the following Phase 2a work has landed:
 - ✅ EXIF extraction from raw `Data` and `UIImage` (`EXIFExtractor`)
 - ✅ GPS spread analysis with info banner (`GPSSpreadAnalyzer`)
 - ✅ Photo grid UI with per-photo stage overlays (`PhotoGridView`)
-- ✅ New pipeline layer: `PhotoPipelineCoordinator` → `PhotoSelectionService` → `PhotoCompressionService` → `PhotoUploadQueue`
-- ✅ Feature-flagged dual pipeline: legacy `PhotoPickerViewModel` vs new `PhotoPipelineCoordinator` via `useNewPhotoPipeline`
+- ✅ Consolidated client upload path: `PhotoPickerViewModel` → `PhotoCompressionService` → `PhotoUploadService`
+- ✅ Removed the experimental feature flag and unused coordinator/selection abstractions
+- ✅ Edit photo management: `EditorPhotoAddModel` stages camera/library additions, captions, primary selection and removals
 - ✅ Skip-recompression path for queue uploads (`uploadCompressedPhoto`)
 - ✅ Session capture temp-file cleanup
 - ✅ Camera HUD components extracted to `CameraHUDComponents.swift`
@@ -55,11 +56,8 @@ Since the original pipeline.md (v1.4.1), the following Phase 2a work has landed:
 
 | File                                                    | Role                                                                            |
 | ------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `Services/PhotoPipeline/PhotoPipelineCoordinator.swift` | Owns `[PipelinePhoto]`, orchestrates selection → compression → upload           |
-| `Services/PhotoPipeline/PhotoSelectionService.swift`    | Turns raw inputs (camera, library, session) into `PipelinePhoto` with EXIF      |
 | `Services/PhotoPipeline/PhotoCompressionService.swift`  | Actor-isolated JPEG compression with concurrent batch support                   |
-| `Services/PhotoPipeline/PhotoUploadQueue.swift`         | Bounded-concurrency upload actor with retry, cancellation, `AsyncStream` events |
-| `Services/PhotoPipeline/PhotoPipelineProviding.swift`   | Protocol shared by legacy VM and new coordinator                                |
+| `Services/PhotoPipeline/PhotoUploadQueue.swift`         | Unit-tested bounded-concurrency queue; not the active create/edit save path     |
 
 #### Services — Photo (Legacy + Shared)
 
@@ -296,20 +294,25 @@ CreateLocationViewModel.save(using: photoViewModel)
     └─ 7. On dismiss: locationStore.addLocation(), cleanupTempFiles()
 ```
 
-### 5.1 Upload Pipeline Variants
+### 5.1 Current Upload Pipeline
 
-The app has two pipeline implementations behind the `useNewPhotoPipeline` feature flag:
+The app has one client photo pipeline. The former `useNewPhotoPipeline`
+feature flag and unused `PhotoPipelineCoordinator`,
+`PhotoPipelineProviding`, and `PhotoSelectionService` implementations were
+removed during strict-concurrency cleanup.
 
-|                 | Legacy (`PhotoPickerViewModel`)                | New (`PhotoPipelineCoordinator`)                                 |
-| --------------- | ---------------------------------------------- | ---------------------------------------------------------------- |
-| Compression     | `ImageCompressor.compress()` via detached Task | `PhotoCompressionService` actor with batch support               |
-| Upload          | Sequential loop in `uploadAllPhotos()`         | `PhotoUploadQueue` actor, 2 concurrent, auto-retry               |
-| Progress        | Aggregate `uploadProgress` only                | Per-photo `PipelineStage` state machine                          |
-| Retry           | None — failure skips photo                     | Automatic retry (2 attempts, exponential backoff) + manual retry |
-| Cancellation    | Not supported                                  | Per-job and bulk cancel                                          |
-| Skip recompress | No — re-compresses at upload time              | Yes — `uploadCompressedPhoto` sends pre-compressed bytes         |
+| Stage | Current implementation |
+| --- | --- |
+| Selection | `PhotoPickerViewModel` plus parallel `TaskGroup` loading |
+| Compression | `PhotoCompressionService` actor |
+| Upload | `PhotoUploadService` and the authenticated secure upload endpoints |
+| Edit additions | `EditorPhotoAddModel` stages camera/library additions and reconciles them with location edits |
+| Progress | Per-photo/addition state plus create/edit save feedback |
+| Retry | Create/edit recovery surfaces handle uncertain additions and metadata saves |
+| Cancellation | Save re-entry guards and staged edit removal behavior |
 
-The new pipeline is **not yet the default** (`useNewPhotoPipeline = false` in Config.plist).
+`PhotoUploadQueue` remains unit-tested but is not the active create/edit save
+path.
 
 ---
 
@@ -369,11 +372,12 @@ These are the issues that make the Library path feel "slow and buggy":
 
 #### Phase C: Pipeline Improvements
 
-**C1. Enable new pipeline as default**
+**C1. Restore the queue as an active path only after acceptance**
 
-- Set `useNewPhotoPipeline = true` in Config.plist
-- Test concurrent uploads, retry logic, per-photo stage display
-- The new pipeline is fully implemented but not battle-tested
+- Keep `PhotoUploadQueue` inactive until it has a defined, durable
+  association/reconciliation contract.
+- Preserve the current create/edit save behavior until live retry and partial
+  upload recovery are verified.
 
 **C2. Add caption + tags at create time**
 
@@ -396,10 +400,8 @@ These are the issues that make the Library path feel "slow and buggy":
 | `PhotoPickerView.swift`          | PHPicker wrapper returning `[PipelinePhoto]`                    | PhotosUI, above models          |
 | `PhotoGridView.swift`            | Thumbnail strip with stage overlays                             | SwiftUI, above models           |
 | `PhotoCompressionService.swift`  | Actor-isolated JPEG compression                                 | Foundation, UIKit               |
-| `PhotoUploadQueue.swift`         | Bounded-concurrency upload with retry                           | Foundation                      |
-| `PhotoSelectionService.swift`    | Turn raw inputs → PipelinePhoto                                 | Foundation, UIKit, CoreLocation |
-| `PhotoPipelineCoordinator.swift` | Orchestrates selection → compress → upload                      | All of the above                |
-| `PhotoPipelineProviding.swift`   | Protocol for swappable implementations                          | Foundation                      |
+| `PhotoUploadQueue.swift`         | Unit-tested queue; not the active save path                     | Foundation                      |
+| `EditorPhotoAddModel.swift`      | Staged edit additions and uncertainty/recovery                  | Foundation, UIKit               |
 | `ImageCompressor.swift`          | Iterative JPEG quality reduction                                | UIKit                           |
 | `SessionCapture.swift`           | Disk-backed camera capture model                                | Foundation, UIKit, CoreLocation |
 | `GPSSpreadAnalyzer.swift`        | Haversine GPS spread detection                                  | CoreLocation                    |
@@ -425,11 +427,8 @@ class MyUploadService: PhotoUploadServicing {
     }
 }
 
-// 2. Wire the coordinator in your view
-@StateObject private var pipeline = PhotoPipelineCoordinator(
-    maxPhotos: 20,
-    uploadQueue: PhotoUploadQueue(uploader: MyUploadService())
-)
+// 2. Use PhotoPickerViewModel for create/edit photo state
+@StateObject private var photoViewModel = PhotoPickerViewModel()
 
 // 3. Use PhotoGridView for display
 PhotoGridView(
