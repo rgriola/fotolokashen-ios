@@ -2,6 +2,26 @@
 
 All notable changes to Fotolokashen iOS are documented in this file.
 
+## [Unreleased] - Location web parity
+
+Updated December 25, 2026.
+
+### Location parity implementation
+
+- Added canonical create/edit request support for web location metadata, nullable clearing, tags, production dates, coordinates, logistics, permits and gated site assessments.
+- Removed personal rating and location-caption editing while preserving stored values; photo captions remain editable.
+- Added native camera/library photo additions in the edit flow, existing-photo caption and primary mutations, staged deletion and partial-save recovery UI.
+- Restored legacy `details` in create/edit/detail flows and expanded detail presentation for owner, public and follower projections.
+- Added visibility guidance and temporary-link creation, listing and revocation.
+- Added anonymous preview versus authorized full share-link response handling, active-link revalidation, signed-photo expiry handling and revocation/expiry UI states.
+- Added `lat`/`lng` coordinate contract coverage and explicit separate location/save ID handling.
+
+### Verification status
+
+- Focused location, photo, share and detail test suites are implemented and pass in isolated simulator runs.
+- Normal simulator Debug build evidence is recorded in `docs/LOCATION_WEB_PARITY_PLAN.md`.
+- Live backend, device, cross-platform round-trip, privacy, revocation, signed-photo and manual acceptance checks remain pending.
+
 ## [Unreleased] - iOS 27 readiness
 
 Updated November 3, 2026.

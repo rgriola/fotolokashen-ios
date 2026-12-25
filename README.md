@@ -4,7 +4,7 @@ iOS companion app for fotolokashen — a camera-first location scouting app for 
 
 **Production URL**: https://fotolokashen.com  
 **Status**: ✅ Active Development | Build: Passing  
-**Last Updated**: November 2, 2026
+**Last Updated**: December 25, 2026
 
 ---
 
@@ -17,7 +17,11 @@ The fotolokashen iOS app allows users to quickly capture photos with GPS coordin
 ## Feature Summary by Version
 
 ### Unreleased
-
+- 📍 **Location Web Parity (Phases 1–6, implementation complete)** — iOS now matches the web contract for create/edit fields, photo management, owner/public/follower detail projections, visibility, and temporary share links. Live cross-platform and device acceptance remains in Phase 7.
+- 📝 **Location Editing** — Create/edit payloads preserve false, zero, cleared nullable fields, legacy values, separate save/location IDs, and assessment omission semantics.
+- 📷 **Photo Management** — Native editor supports camera/library additions, captions, primary selection, staged removal, partial-save recovery, and uncertain-write refresh.
+- 🔎 **Location Detail** — Owner, public, and follower projections are separated and refreshed safely; legacy `details` is restored as Location Details; unsupported friend-only contacts remain blocked on the server contract.
+- 🔗 **Location Sharing** — Create, list, revoke and open temporary links, with preview/full authorization separation and signed-photo expiry handling.
 - ♿ **Accessibility & Dynamic Type (in progress)** — Icon controls now have accessible labels; the map has a region description; large-text login content scrolls and wraps; map controls scale and permission rows reflow. Login text and action reachability were verified at `.accessibility3` and `.accessibility5`; VoiceOver and the remaining screen audits are still open.
 - 🐛 **Auth Fix** — A single 401 no longer logs the user out; `APIClient` refreshes the access token and retries once before invalidating the session
 - 🐛 **People Search Fix** — Discover search was silently failing on every query (unauthenticated request + a response model mismatch); both are corrected and search now returns results

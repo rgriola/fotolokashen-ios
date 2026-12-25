@@ -1,7 +1,7 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 25, 2026, 2:11:38 PM EST
-**Status:** Phase 3 implementation is complete; device and cross-platform checks remain pending. Phase 4 photo-management code and focused tests are complete; live, device and cross-platform verification remain pending. Phase 5 owner-detail and supported public/follower projections, legacy Location Details restoration, and focused tel-action coverage are implemented; Phase 5 is not fully verified, and device/cross-platform checks remain pending. Friend-only contact details have no established contract. Phase 6 sharing code, review fixes and isolated simulator test coverage are implemented; live, manual, device and cross-platform acceptance remain pending.
+**Last updated:** December 25, 2026, 2:40 PM EST
+**Status:** Phases 1–6 have implementation and focused simulator test coverage. Phase 1 contracts and request/response clearing behavior are implemented. Phase 2 photo-first creation and web field payload support are implemented. Phase 3 editing, Phase 4 photo management, Phase 5 owner/public/follower detail projections, and Phase 6 sharing are implemented. Live backend mutations, physical-device, web/iOS round-trip, privacy/revocation/expiry, accessibility and manual acceptance remain under Phase 7 verification. Friend-only contact/detail fields remain unsupported until a server contract exists.
 
 ## Goal and scope
 
