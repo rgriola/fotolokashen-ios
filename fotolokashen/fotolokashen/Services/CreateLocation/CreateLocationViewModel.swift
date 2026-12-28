@@ -44,8 +44,7 @@ final class CreateLocationViewModel {
     var operatingHours: String = ""
     var contactPerson: String = ""
     var contactPhone: String = ""
-    var permitRequired = false
-    var permitCostText = ""
+    var permitCostText = "0.00"
     var restrictions: String = ""
     var assessmentLighting = ""
     var assessmentPower = ""
@@ -172,17 +171,11 @@ final class CreateLocationViewModel {
     }
 
     var permitCostIsValid: Bool {
-        let value = permitCostText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return true }
-        guard let cost = Double(value) else { return false }
-        return cost.isFinite && cost >= 0
+        parsedPermitCost != nil
     }
 
     var parsedPermitCost: Double? {
-        let value = permitCostText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return nil }
-        guard let cost = Double(value), cost.isFinite, cost >= 0 else { return nil }
-        return cost
+        PermitCost.parse(permitCostText)
     }
 
     func addTag() {
@@ -488,7 +481,6 @@ final class CreateLocationViewModel {
                 operatingHours: operatingHours,
                 contactPerson: contactPerson,
                 contactPhone: contactPhone,
-                permitRequired: permitRequired,
                 permitCost: parsedPermitCost,
                 restrictions: restrictions,
                 siteAssessment: createSiteAssessment,

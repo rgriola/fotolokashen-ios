@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 25, 2026, 2:40 PM EST
+**Last updated:** December 28, 2026, 1:08 PM EST
 **Status:** Phases 1–6 have implementation and focused simulator test coverage. Phase 1 contracts and request/response clearing behavior are implemented. Phase 2 photo-first creation and web field payload support are implemented. Phase 3 editing, Phase 4 photo management, Phase 5 owner/public/follower detail projections, and Phase 6 sharing are implemented. Live backend mutations, physical-device, web/iOS round-trip, privacy/revocation/expiry, accessibility and manual acceptance remain under Phase 7 verification. Friend-only contact/detail fields remain unsupported until a server contract exists.
 
 ## Goal and scope
@@ -22,7 +22,7 @@ backward-compatibility work, but the updated app must support current APIs.
 | Identity | Name, type; address and coordinates selected through photo location or manual correction | Name, type, address, coordinates, map navigation |
 | Production | Production date, production notes, tags | Production date, notes, tags |
 | Environment and access | Indoor/outdoor/both, entry point, parking, access, operating hours | Same when available |
-| Contacts and permits | Contact person, phone, permit required, permit cost, restrictions | Same when permitted |
+| Contacts and permits | Contact person, phone, permit cost, restrictions | Same when permitted; permit required remains a detail-only legacy field |
 | Site assessment | Lighting, power, facilities, camera department, lodging, when available | Same when available and authorized |
 | Photos | Add, caption, choose primary; edit also stages deletion | Gallery, captions and available photo information |
 | Visibility and sharing | Visibility controls and temporary link management | Availability depends on ownership and server authorization |
@@ -49,8 +49,8 @@ The iOS notes describe current implementation, not completed parity.
 | Environment | Optional / optional | If set | `indoor`, `outdoor`, `both` or null; iOS create and edit support it. The editor preserves an unchanged unsupported legacy value. |
 | Contact person | Optional / optional | If authorized | Max 100; empty text or null clears. iOS create and edit collect it. |
 | Contact phone | Optional / optional | If authorized; callable on web | Text, max 50; empty text or null clears. iOS create and edit collect it. |
-| Permit required | Optional / optional | Yes/no when present | Boolean; `false` must be preserved. iOS create and edit collect it. |
-| Permit cost | Optional / optional | When greater than zero | Nonnegative finite number; null clears and zero must be preserved. iOS create and edit collect it. |
+| Permit required | Not exposed / not exposed | Yes/no when present | Existing Boolean values are preserved. |
+| Permit cost | Required / required when accessible | When greater than zero | Defaults to 0.00; accepts 0.00–99999.99 with at most two decimal places and no currency symbol. Legacy API nulls remain supported; a missing cost is saved as zero when the permitted editor saves. |
 | Restrictions | Optional / optional | If set | Max 2,000; empty text or null clears. iOS create and edit collect it. |
 | Lighting | When assessment available / same | If authorized and set | `siteAssessment.lighting`, max 2,000. iOS create exposes it only when the server confirms global availability; detail parity remains future work. |
 | Power | When assessment available / same | If authorized and set | `siteAssessment.power`, max 2,000. iOS create exposes it only when the server confirms global availability; detail parity remains future work. |

@@ -764,26 +764,17 @@ private extension EditLocationView {
                 .accessibilityHint(viewModel.accessibilityHint(for: .contactPhone))
             fieldLimitFeedback(.contactPhone)
 
-            Picker("Permit Required", selection: viewModel.editableBinding($viewModel.permitRequired)) {
-                if viewModel.location.permitRequired == nil {
-                    Text("Not Set").tag(nil as Bool?)
-                }
-                Text("Yes").tag(Optional(true))
-                Text("No").tag(Optional(false))
+            LabeledContent("Permit Cost") {
+                TextField("0.00", text: viewModel.editableBinding($viewModel.permitCostText))
+                    .keyboardType(.decimalPad)
+                    .multilineTextAlignment(.trailing)
+                    .accessibilityLabel("Permit cost")
+                    .accessibilityHint(permitCostAccessibilityHint)
             }
-
-            TextField("Permit Cost", text: viewModel.editableBinding($viewModel.permitCostText))
-                .keyboardType(.decimalPad)
-                .accessibilityLabel("Permit cost")
-                .accessibilityHint(permitCostAccessibilityHint)
             if !viewModel.permitCostIsValid {
-                Text("Enter a non-negative permit cost.")
+                Text("Enter a permit cost from 0.00 to 99999.99 with up to 2 decimal places.")
                     .font(.footnote)
                     .foregroundStyle(Color.destructive)
-            } else if viewModel.location.permitCost != nil {
-                Text("Leave blank to clear the permit cost.")
-                    .font(.footnote)
-                    .foregroundStyle(Color.secondary)
             }
 
             TextField("Restrictions", text: viewModel.editableBinding($viewModel.restrictions), axis: .vertical)
@@ -831,10 +822,7 @@ private extension EditLocationView {
     }
 
     var permitCostAccessibilityHint: String {
-        if !viewModel.permitCostIsValid {
-            return "Enter a non-negative number. Leave blank to clear the permit cost."
-        }
-        return "Enter a non-negative permit cost, or leave blank to clear it."
+        return "Enter a number from 0.00 to 99999.99 with up to 2 decimal places."
     }
 }
 

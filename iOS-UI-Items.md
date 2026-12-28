@@ -41,5 +41,9 @@ Create > Camera Premission > Camera Crash on session initalization. Restart of C
 Privacy is set at share link location. Locations default to private and can be set to public in the share link - not the best way but the way it is now. 
 
 >> iOS 
-- Remove "Permit Required" Field Yes/No toggle or Drop Down Option
-- Default Vaule is 0.00
+
+For Permit Section Create and Edit:
+- Remove "Permit Required" Field Yes/No toggle or Drop Down Option in Web/Mobile and iOS
+- Remove Any switch or button controlling Permit Cost field value; user is entering this manually. 
+- Permit Cost field value only accepts numbers [0-9] to 2 decimal places. Set Default/Minimum value to 0.00 [No Negative Numbers], Max Value 99999.99; There must be a numerical value to save.
+- Do not add currency symbol;

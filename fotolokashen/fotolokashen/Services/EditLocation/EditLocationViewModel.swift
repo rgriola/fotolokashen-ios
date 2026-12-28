@@ -22,6 +22,19 @@ private struct PhotoMetadataDraftState {
     var hasCompleteMetadata = false
 }
 
+@MainActor
+struct EditLocationAssessmentOperations {
+    let access: (Int) async throws -> SiteAssessmentAccessSnapshot
+    let availability: () async throws -> Bool
+
+    static var production: Self {
+        Self(
+            access: { try await LocationService.shared.fetchSiteAssessmentAccess(locationID: $0, source: .saved) },
+            availability: { try await LocationService.shared.fetchSiteAssessmentAvailability() }
+        )
+    }
+}
+
 @Observable
 @MainActor
 final class EditLocationViewModel {
@@ -75,6 +88,7 @@ final class EditLocationViewModel {
     // MARK: - Source of Truth
 
     let location: Location
+    @ObservationIgnored private let assessmentOperations: EditLocationAssessmentOperations
 
     // MARK: - Form State (Basic Info)
 
@@ -91,8 +105,7 @@ final class EditLocationViewModel {
     var operatingHours: String = ""
     var contactPerson: String = ""
     var contactPhone: String = ""
-    var permitRequired: Bool?
-    var permitCostText: String = ""
+    var permitCostText: String = "0.00"
     var restrictions: String = ""
     var assessmentLighting = ""
     var assessmentPower = ""
@@ -213,12 +226,14 @@ final class EditLocationViewModel {
     init(
         location: Location,
         saveOperations: SaveOperations? = nil,
+        assessmentOperations: EditLocationAssessmentOperations? = nil,
         fetchPhotos: @escaping @MainActor (Int) async throws -> PhotosResponse = { locationID in
             try await APIClient.shared.get("/api/locations/\(locationID)/photos?limit=100")
         }
     ) {
         self.location = location
         self.saveOperations = saveOperations ?? .production
+        self.assessmentOperations = assessmentOperations ?? .production
         self.fetchPhotos = fetchPhotos
         self.photoAdditionModel = EditorPhotoAddModel(locationID: location.id)
         populateForm()
@@ -767,14 +782,11 @@ extension EditLocationViewModel {
     }
 
     var parsedPermitCost: Double? {
-        let value = permitCostText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty, let cost = Double(value), cost.isFinite, cost >= 0 else { return nil }
-        return cost
+        PermitCost.parse(permitCostText)
     }
 
     var permitCostIsValid: Bool {
-        let value = permitCostText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.isEmpty || parsedPermitCost != nil
+        parsedPermitCost != nil
     }
 
     var isSiteAssessmentAvailable: Bool {
@@ -826,11 +838,7 @@ extension EditLocationViewModel {
         siteAssessmentAvailability = .loading
         hasAuthorizedSavedFields = false
         do {
-            let service = LocationService.shared
-            let accessResult = try await service.fetchSiteAssessmentAccess(
-                locationID: location.id,
-                source: .saved
-            )
+            let accessResult = try await assessmentOperations.access(location.id)
             guard case .saved(let snapshot) = accessResult else {
                 siteAssessmentAvailability = .unavailable
                 return
@@ -856,7 +864,7 @@ extension EditLocationViewModel {
             assessmentCamera = assessment?.camera ?? ""
             assessmentLodging = assessment?.lodging ?? ""
             do {
-                let isEnabled = try await service.fetchSiteAssessmentAvailability()
+                let isEnabled = try await assessmentOperations.availability()
                 siteAssessmentAvailability = isEnabled ? .available : .unavailable
             } catch {
                 siteAssessmentAvailability = .failed(error.localizedDescription)
@@ -875,15 +883,14 @@ extension EditLocationViewModel {
             || operatingHours != (originalOperatingHours ?? "")
             || contactPerson != (originalContactPerson ?? "")
             || contactPhone != (originalContactPhone ?? "")
-            || permitRequired != location.permitRequired
-            || (permitCostText.isEmpty ? nil : parsedPermitCost) != location.permitCost
-            || (!permitCostIsValid && !permitCostText.isEmpty)
+            || (hasAuthorizedSavedFields && parsedPermitCost != (location.permitCost ?? 0))
+            || (hasAuthorizedSavedFields && !permitCostIsValid)
             || restrictions != (originalRestrictions ?? "")
             || assessmentHasChanges
     }
 
     private var webMetadataIsValid: Bool {
-        permitCostIsValid
+        (!hasAuthorizedSavedFields || permitCostIsValid)
             && !assessmentFieldIsInvalid(assessmentLighting, original: originalAssessment?.lighting)
             && !assessmentFieldIsInvalid(assessmentPower, original: originalAssessment?.power)
             && !assessmentFieldIsInvalid(assessmentFacilities, original: originalAssessment?.facilities)
@@ -913,8 +920,7 @@ extension EditLocationViewModel {
         operatingHours = location.operatingHours ?? ""
         contactPerson = location.contactPerson ?? ""
         contactPhone = location.contactPhone ?? ""
-        permitRequired = location.permitRequired
-        permitCostText = location.permitCost.map { String($0) } ?? ""
+        permitCostText = PermitCost.display(location.permitCost)
         restrictions = location.restrictions ?? ""
         originalEntryPoint = location.entryPoint
         originalParking = location.parking
@@ -994,16 +1000,9 @@ extension EditLocationViewModel {
         if originalDay != nil && selectedDay == nil {
             request.clearProductionDate()
         }
-        if permitRequired != location.permitRequired {
-            request.permitRequired = permitRequired
-        }
-        let selectedPermitCost = permitCostText.isEmpty ? nil : parsedPermitCost
-        if selectedPermitCost != location.permitCost {
-            if selectedPermitCost == nil {
-                if location.permitCost != nil { request.clearPermitCost() }
-            } else {
-                request.permitCost = selectedPermitCost
-            }
+        if hasAuthorizedSavedFields, let selectedPermitCost = parsedPermitCost,
+           selectedPermitCost != location.permitCost {
+            request.permitCost = selectedPermitCost
         }
         return request
     }
