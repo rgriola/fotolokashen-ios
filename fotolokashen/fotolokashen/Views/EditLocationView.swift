@@ -32,11 +32,9 @@ struct EditLocationView: View {
     @State private var showingDiscardConfirmation = false
     @State private var saveIncludedPhotoDeletions = false
     @State private var showingProductionDatePicker = false
-    @State private var draftProductionDate = ProductionDate.today()
 
     init(
         location: Location,
-        canManagePermanent: @escaping @MainActor () -> Bool = { false },
         onLocationUpdated: ((Location) -> Void)? = nil,
         onVisibilityUnconfirmed: ((Location?) -> Void)? = nil,
         onSavePartiallyCompleted: ((Location?) -> Void)? = nil,
@@ -46,9 +44,7 @@ struct EditLocationView: View {
         self.onVisibilityUnconfirmed = onVisibilityUnconfirmed
         self.onSavePartiallyCompleted = onSavePartiallyCompleted
         self.onPhotoAdditionsChanged = onPhotoAdditionsChanged
-        _viewModel = State(initialValue: EditLocationViewModel(
-            location: location, canManagePermanent: canManagePermanent
-        ))
+        _viewModel = State(initialValue: EditLocationViewModel(location: location))
     }
 
     private var location: Location { viewModel.location }
@@ -224,6 +220,14 @@ struct EditLocationView: View {
                 Text("Unsaved form changes and pending photo additions will be lost. Photos already uploaded remain saved. If an addition was not confirmed, refresh the location and check for it before adding it again.")
             }
         }
+        .sheet(isPresented: $showingProductionDatePicker) {
+            ProductionDatePicker(
+                hasDate: viewModel.editableBinding($viewModel.hasProductionDate),
+                date: viewModel.editableBinding($viewModel.productionDate),
+                showingPicker: $showingProductionDatePicker,
+                canEdit: viewModel.canEdit
+            )
+        }
         .interactiveDismissDisabled(viewModel.hasChanges || hasPendingPhotoAdditions || viewModel.isSaving || viewModel.isAddingPhotos || viewModel.savePartiallyCompleted)
         .onDisappear {
             if viewModel.partialSaveStatus == .patchUnconfirmed {
@@ -333,66 +337,12 @@ struct EditLocationView: View {
     }
 
     private var productionDateSection: some View {
-        let hasDate = viewModel.editableBinding($viewModel.hasProductionDate)
-        let productionDate = viewModel.editableBinding($viewModel.productionDate)
-
-        return Section {
-            Button {
-                draftProductionDate = viewModel.hasProductionDate
-                    ? viewModel.productionDate : ProductionDate.today()
-                showingProductionDatePicker = true
-            } label: {
-                HStack {
-                    Text("Date")
-                    Spacer()
-                    Text(viewModel.hasProductionDate ? ProfileDate.display(viewModel.productionDate) : "Set date")
-                        .foregroundStyle(.secondary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Production Date")
-            .accessibilityValue(
-                viewModel.hasProductionDate ? ProfileDate.spokenDate(viewModel.productionDate) : "Not set"
-            )
-            .accessibilityHint("Opens the date picker.")
-        } header: {
-            Label("Production Date", systemImage: AppIcons.calendar)
-        }
-        .sheet(isPresented: $showingProductionDatePicker) {
-            NavigationStack {
-                ScrollView {
-                    DatePicker("Production Date", selection: $draftProductionDate, displayedComponents: .date)
-                        .datePickerStyle(.graphical)
-                        .environment(\.calendar, ProfileDate.calendar)
-                        .environment(\.timeZone, ProfileDate.timeZone)
-
-                    if viewModel.hasProductionDate {
-                        Button("Clear Date", role: .destructive) {
-                            hasDate.wrappedValue = false
-                            showingProductionDatePicker = false
-                        }
-                        .disabled(!viewModel.canEdit)
-                    }
-                }
-                .padding()
-                .navigationTitle("Production Date")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { showingProductionDatePicker = false }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") {
-                            productionDate.wrappedValue = draftProductionDate
-                            hasDate.wrappedValue = true
-                            showingProductionDatePicker = false
-                        }
-                        .disabled(!viewModel.canEdit)
-                    }
-                }
-            }
-        }
+        ProductionDateSection(
+            hasDate: viewModel.editableBinding($viewModel.hasProductionDate),
+            date: viewModel.editableBinding($viewModel.productionDate),
+            showingPicker: $showingProductionDatePicker,
+            canEdit: viewModel.canEdit
+        )
     }
 
     private var productionNotesSection: some View {
@@ -433,10 +383,6 @@ struct EditLocationView: View {
                     .accessibilityHint(viewModel.accessibilityHint(for: .operatingHours))
             }
 
-            if viewModel.canManagePermanent {
-                Toggle("Permanent Location", isOn: viewModel.editableBinding($viewModel.isPermanent))
-                    .tint(.green)
-            }
         } header: {
             Label("Location Details", systemImage: AppIcons.info)
         }

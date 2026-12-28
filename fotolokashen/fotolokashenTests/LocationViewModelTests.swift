@@ -72,23 +72,18 @@ final class LocationViewModelTests: XCTestCase {
         XCTAssertTrue(vm.canSave(photoCount: 1))
     }
 
-    // MARK: - CreateLocationViewModel — enforceLimits
+    // MARK: - CreateLocationViewModel — title validation
 
     @MainActor
-    func testCreateEnforceLimitsTruncatesOverlongInputs() {
+    func testCreatePreservesAndRejectsOverLimitTitles() {
         let vm = makeCreateVM()
-        vm.locationName = String(repeating: "x", count: CreateLocationViewModel.nameLimit + 50)
-        vm.enforceLimits()
-
-        XCTAssertEqual(vm.locationName.count, CreateLocationViewModel.nameLimit)
-    }
-
-    @MainActor
-    func testCreateEnforceLimitsLeavesShortInputsAlone() {
-        let vm = makeCreateVM()
-        vm.locationName = "OK"
-        vm.enforceLimits()
-        XCTAssertEqual(vm.locationName, "OK")
+        vm.locationName = String(repeating: "😀", count: 25)
+        XCTAssertNil(vm.nameValidationMessage)
+        XCTAssertTrue(vm.canSave(photoCount: 1))
+        vm.locationName += "x"
+        XCTAssertEqual(vm.locationName.utf16.count, 51)
+        XCTAssertEqual(vm.nameValidationMessage, "50-character limit. (1 character over).")
+        XCTAssertFalse(vm.canSave(photoCount: 1))
     }
 
     // MARK: - CreateLocationViewModel — production date toggle
@@ -173,30 +168,12 @@ final class LocationViewModelTests: XCTestCase {
     }
 
     @MainActor
-    func testLegacyEnvironmentRemainsSelectableAndIsOnlyWrittenWhenChanged() throws {
-        for legacy in ["OUTDOOR", "mixed"] {
-            let vm = EditLocationViewModel(location: makeLocation(indoorOutdoor: legacy))
-            XCTAssertEqual(vm.legacyIndoorOutdoor, legacy)
-            XCTAssertEqual(vm.indoorOutdoor, legacy)
+    func testHiddenEnvironmentIsPreservedOnEdit() {
+        for value in ["OUTDOOR", "mixed", "indoor", "outdoor", "both"] {
+            let vm = EditLocationViewModel(location: makeLocation(indoorOutdoor: value))
             XCTAssertFalse(vm.hasChanges)
             vm.locationName = "Changed"
             XCTAssertNil(vm.makeUpdateRequest().indoorOutdoor)
-
-            vm.indoorOutdoor = "outdoor"
-            XCTAssertEqual(vm.makeUpdateRequest().indoorOutdoor, "outdoor")
-            vm.indoorOutdoor = legacy
-            XCTAssertNil(vm.makeUpdateRequest().indoorOutdoor)
-
-            vm.indoorOutdoor = ""
-            let payload = try XCTUnwrap(
-                JSONSerialization.jsonObject(with: JSONEncoder().encode(vm.makeUpdateRequest())) as? [String: Any]
-            )
-            XCTAssertTrue(payload["indoorOutdoor"] is NSNull)
-        }
-        for canonical in ["", "indoor", "outdoor", "both"] {
-            let vm = EditLocationViewModel(location: makeLocation(indoorOutdoor: canonical))
-            XCTAssertNil(vm.legacyIndoorOutdoor)
-            XCTAssertFalse(vm.hasChanges)
         }
     }
 
@@ -268,7 +245,7 @@ final class LocationViewModelTests: XCTestCase {
     func testEditChangeTrackingCoversEditableFields() {
         let textFields: [ReferenceWritableKeyPath<EditLocationViewModel, String>] = [
             \.locationName, \.locationType, \.productionNotes, \.entryPoint, \.parking,
-            \.access, \.indoorOutdoor, \.details, \.tagsText, \.color
+            \.access, \.tagsText
         ]
         for field in textFields {
             let vm = EditLocationViewModel(location: makeLocation())
@@ -277,10 +254,7 @@ final class LocationViewModelTests: XCTestCase {
             XCTAssertTrue(vm.canSave, "\(field)")
         }
 
-        let vm = EditLocationViewModel(location: makeLocation(), canManagePermanent: { true })
-        vm.isPermanent = true
-        XCTAssertTrue(vm.hasChanges)
-        vm.isPermanent = false
+        let vm = EditLocationViewModel(location: makeLocation())
         vm.visibility = vm.visibility
         XCTAssertTrue(vm.hasChanges, "An explicit visibility selection counts even if unchanged")
         XCTAssertTrue(vm.canSave)
@@ -322,7 +296,7 @@ final class LocationViewModelTests: XCTestCase {
 
     @MainActor
     func testBeginSaveSnapshotsEditsAndPhotoDeletionsAndRejectsDuplicate() throws {
-        let vm = EditLocationViewModel(location: makeLocation(), canManagePermanent: { true })
+        let vm = EditLocationViewModel(location: makeLocation())
         var nameSetterCalls = 0
         var visibilitySetterCalls = 0
         let name = vm.editableBinding(Binding(
@@ -333,7 +307,6 @@ final class LocationViewModelTests: XCTestCase {
             }
         ))
         let tags = vm.editableBinding(Binding(get: { vm.tagsText }, set: { vm.tagsText = $0 }))
-        let permanent = vm.editableBinding(Binding(get: { vm.isPermanent }, set: { vm.isPermanent = $0 }))
         let visibility = vm.editableBinding(Binding(
             get: { vm.visibility },
             set: {
@@ -344,14 +317,12 @@ final class LocationViewModelTests: XCTestCase {
 
         name.wrappedValue = "Name at save"
         tags.wrappedValue = "first, second"
-        permanent.wrappedValue = true
         visibility.wrappedValue = .private
         vm.markPhotoForDeletion(7)
         vm.markPhotoForDeletion(8)
 
         XCTAssertEqual(name.wrappedValue, "Name at save")
         XCTAssertEqual(tags.wrappedValue, "first, second")
-        XCTAssertTrue(permanent.wrappedValue)
         XCTAssertEqual(visibility.wrappedValue, .private)
         XCTAssertEqual(nameSetterCalls, 1)
         XCTAssertEqual(visibilitySetterCalls, 1)
@@ -360,7 +331,6 @@ final class LocationViewModelTests: XCTestCase {
         let queuedEdits = {
             name.wrappedValue = "Name after save"
             tags.wrappedValue = "third"
-            permanent.wrappedValue = false
             visibility.wrappedValue = .following
         }
         let queuedUndo = { vm.undoAllPhotoDeletions() }
@@ -380,7 +350,7 @@ final class LocationViewModelTests: XCTestCase {
         )
         XCTAssertNil(payload["notes"])
         XCTAssertEqual(prepared.request.tags, ["first", "second"])
-        XCTAssertEqual(prepared.request.isPermanent, true)
+        XCTAssertNil(prepared.request.isPermanent)
         XCTAssertNil(prepared.request.isFavorite)
         XCTAssertEqual(prepared.request.visibility, .private)
         XCTAssertEqual(prepared.photoIDs, [7, 8])
@@ -393,7 +363,6 @@ final class LocationViewModelTests: XCTestCase {
         XCTAssertEqual(visibilitySetterCalls, 1, "The late visibility setter must not be delivered")
         XCTAssertEqual(vm.locationName, "Name at save")
         XCTAssertEqual(vm.tagsText, "first, second")
-        XCTAssertTrue(vm.isPermanent)
         XCTAssertEqual(vm.visibility, .private)
         XCTAssertEqual(name.wrappedValue, "Name at save")
         XCTAssertEqual(visibility.wrappedValue, .private)
@@ -410,7 +379,7 @@ final class LocationViewModelTests: XCTestCase {
         XCTAssertFalse(vm.canEdit)
         XCTAssertEqual(prepared.request.name, "Name at save")
         XCTAssertEqual(prepared.request.tags, ["first", "second"])
-        XCTAssertEqual(prepared.request.isPermanent, true)
+        XCTAssertNil(prepared.request.isPermanent)
         XCTAssertEqual(prepared.request.visibility, .private)
         XCTAssertEqual(prepared.photoIDs, [7, 8])
     }
@@ -428,8 +397,7 @@ final class LocationViewModelTests: XCTestCase {
             LimitedTextValidationCase(field: \.contactPerson, limit: 100, validationField: .contactPerson, label: "Contact person"),
             LimitedTextValidationCase(field: \.contactPhone, limit: 50, validationField: .contactPhone, label: "Contact phone"),
             LimitedTextValidationCase(field: \.restrictions, limit: 2000, validationField: .restrictions, label: "Restrictions"),
-            LimitedTextValidationCase(field: \.productionNotes, limit: 2000, validationField: .productionNotes, label: "Production notes"),
-            LimitedTextValidationCase(field: \.details, limit: 2000, validationField: .details, label: "Details")
+            LimitedTextValidationCase(field: \.productionNotes, limit: 2000, validationField: .productionNotes, label: "Production notes")
         ]
         for testCase in fields {
             let vm = EditLocationViewModel(location: makeLocation())
@@ -482,10 +450,8 @@ final class LocationViewModelTests: XCTestCase {
 
     @MainActor
     func testUnchangedNonWebTagsDoNotBlockOtherEdits() throws {
-        let vm = EditLocationViewModel(
-            location: makeLocation(tags: ["café", "one", "one"]), canManagePermanent: { true }
-        )
-        vm.isPermanent = true
+        let vm = EditLocationViewModel(location: makeLocation(tags: ["café", "one", "one"]))
+        vm.locationType = "DRONE"
         XCTAssertTrue(vm.canSave)
         XCTAssertTrue(vm.tagFeedbackText.contains("preserved"))
         XCTAssertTrue(vm.tagAccessibilityHint.contains("preserved"))
@@ -514,9 +480,8 @@ final class LocationViewModelTests: XCTestCase {
             details: overLimitDetails,
             tags: legacyTags
         )
-        let vm = EditLocationViewModel(location: location, canManagePermanent: { true })
-
-        vm.isPermanent = true
+        let vm = EditLocationViewModel(location: location)
+        vm.locationType = "DRONE"
         XCTAssertTrue(vm.canSave, "Untouched legacy over-limit values should not block unrelated edits")
         XCTAssertTrue(vm.fieldFeedbackText(for: .name).contains("preserved"))
         XCTAssertTrue(vm.accessibilityHint(for: .name).contains("preserved"))
@@ -718,7 +683,7 @@ final class EditLocationWebMetadataTests: XCTestCase {
             vm[keyPath: keyPath] += "a"
             XCTAssertEqual(
                 vm.assessmentValidationMessage(for: field),
-                "2001 / 2000 chars.1 char over."
+                "2001 / 2000 chars. 1 char over."
             )
             XCTAssertFalse(vm.canSave)
             vm[keyPath: keyPath] = ""
@@ -726,7 +691,7 @@ final class EditLocationWebMetadataTests: XCTestCase {
         vm.assessmentLighting = String(repeating: "😀", count: 1_001)
         XCTAssertEqual(
             vm.assessmentValidationMessage(for: .lighting),
-            "2002 / 2000 chars.2 chars over."
+            "2002 / 2000 chars. 2 chars over."
         )
         XCTAssertFalse(vm.canSave)
     }

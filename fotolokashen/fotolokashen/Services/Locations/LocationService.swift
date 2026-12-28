@@ -138,7 +138,7 @@ final class LocationService {
         productionDate: Date? = nil,     // Optional production/filming date
         productionNotes: String? = nil,
         tags: [String]? = nil,
-        indoorOutdoor: String? = "outdoor",
+        indoorOutdoor: String? = nil,
         parking: String? = nil,
         entryPoint: String? = nil,
         access: String? = nil,
@@ -246,7 +246,7 @@ final class LocationService {
         productionDate: Date?,
         productionNotes: String? = nil,
         tags: [String]? = nil,
-        indoorOutdoor: String? = "outdoor",
+        indoorOutdoor: String? = nil,
         parking: String? = nil,
         entryPoint: String? = nil,
         access: String? = nil,

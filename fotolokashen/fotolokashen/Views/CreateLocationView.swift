@@ -17,6 +17,7 @@ struct CreateLocationView: View {
     @State private var mapPosition: MapCameraPosition = .automatic
     @State private var searchSelectionID: UUID?
     @State private var placeSelectionError: String?
+    @State private var showingProductionDatePicker = false
     @Environment(\.dismiss) var dismiss
 
     /// Initial photo from the camera (optional — user can also add from library)
@@ -86,7 +87,9 @@ struct CreateLocationView: View {
                 locationInfoSection.disabled(viewModel.isSaving || viewModel.photoUploadIncomplete)
                 productionDateSection.disabled(viewModel.isSaving || viewModel.photoUploadIncomplete)
                 productionNotesSection.disabled(viewModel.isSaving || viewModel.photoUploadIncomplete)
-                additionalFieldsSection.disabled(viewModel.isSaving || viewModel.photoUploadIncomplete)
+                tagsSection.disabled(viewModel.isSaving || viewModel.photoUploadIncomplete)
+                locationDetailsSection.disabled(viewModel.isSaving || viewModel.photoUploadIncomplete)
+                contactsAndPermitsSection.disabled(viewModel.isSaving || viewModel.photoUploadIncomplete)
                 if case .failed(let error) = viewModel.siteAssessmentAvailability {
                     Section("Site Assessment") {
                         Text("Assessment details are unavailable: \(error)")
@@ -155,6 +158,14 @@ struct CreateLocationView: View {
                 photoViewModel.addPhotos(newPhotos)
             }
         }
+        .sheet(isPresented: $showingProductionDatePicker) {
+            ProductionDatePicker(
+                hasDate: productionDateEnabled,
+                date: productionDate,
+                showingPicker: $showingProductionDatePicker,
+                canEdit: !viewModel.isSaving && !viewModel.photoUploadIncomplete
+            )
+        }
         .alert("Success!", isPresented: $viewModel.showingSuccess) {
             Button("OK") {
                 if let location = viewModel.createdLocation {
@@ -211,59 +222,67 @@ struct CreateLocationView: View {
 
     private var locationInfoSection: some View {
         Section("Location Info") {
-            // Name (required, 50 chars)
             VStack(alignment: .leading, spacing: 4) {
-                TextField("Location Title (required)", text: $viewModel.locationName)
+                Text("Title")
+                    .font(.headline)
+                TextField("Title", text: $viewModel.locationName)
                     .textInputAutocapitalization(.words)
                     .submitLabel(.next)
-                    .onChange(of: viewModel.locationName) { _, _ in viewModel.enforceLimits() }
-                HStack {
-                    if viewModel.locationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        && !viewModel.locationName.isEmpty {
-                        Text("Name cannot be blank")
-                            .font(.caption)
-                            .foregroundStyle(Color.red)
+                    .fontWeight(.bold)
+                    .accessibilityLabel("Title")
+                    .accessibilityHint(viewModel.nameValidationMessage ?? "Maximum 50 characters.")
+                    .padding(8)
+                    .overlay {
+                        if !viewModel.locationName.isEmpty, viewModel.nameValidationMessage != nil {
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(Color.destructive, lineWidth: 1)
+                        }
                     }
-                    Spacer()
-                    if viewModel.locationName.utf16.count > 35 {
-                        Text("\(viewModel.locationName.utf16.count)/\(CreateLocationViewModel.nameLimit)")
-                            .font(.caption)
-                            .foregroundStyle(viewModel.locationName.utf16.count >= CreateLocationViewModel.nameLimit ? Color.red : Color.secondary)
-                    }
+                if !viewModel.locationName.isEmpty, let message = viewModel.nameValidationMessage {
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundStyle(Color.destructive)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
             Picker("Type", selection: $viewModel.locationType) {
-                ForEach(CreateLocationViewModel.locationTypes, id: \.self) { type in
-                    Text(type).tag(type)
+                ForEach(LocationTypeColors.standardTypes, id: \.self) { type in
+                    HStack {
+                        Image(systemName: LocationTypeColors.icon(for: type))
+                            .accessibilityHidden(true)
+                        Text(type)
+                    }
+                    .tag(type)
                 }
             }
         }
     }
 
     private var productionDateSection: some View {
-        Section("Production Date") {
-            Toggle("Production Date", isOn: $viewModel.hasProductionDate)
-                .tint(.brand)
-                .onChange(of: viewModel.hasProductionDate) { _, newValue in
-                    viewModel.didChangeHasProductionDate(newValue)
-                }
+        ProductionDateSection(
+            hasDate: productionDateEnabled,
+            date: productionDate,
+            showingPicker: $showingProductionDatePicker,
+            canEdit: !viewModel.isSaving && !viewModel.photoUploadIncomplete
+        )
+    }
 
-            if viewModel.hasProductionDate {
-                DatePicker(
-                    "Set",
-                    selection: Binding(
-                        get: { viewModel.productionDate ?? ProductionDate.today() },
-                        set: { viewModel.productionDate = $0 }
-                    ),
-                    displayedComponents: [.date]
-                )
-                .datePickerStyle(.compact)
-                .accessibilityLabel("Production Date")
-                .environment(\.calendar, ProfileDate.calendar)
-                .environment(\.timeZone, ProfileDate.timeZone)
+    private var productionDateEnabled: Binding<Bool> {
+        Binding(
+            get: { viewModel.hasProductionDate },
+            set: {
+                viewModel.hasProductionDate = $0
+                viewModel.didChangeHasProductionDate($0)
             }
-        }
+        )
+    }
+
+    private var productionDate: Binding<Date> {
+        Binding(
+            get: { viewModel.productionDate ?? ProductionDate.today() },
+            set: { viewModel.productionDate = $0 }
+        )
     }
 
     private var productionNotesSection: some View {
@@ -284,11 +303,10 @@ struct CreateLocationView: View {
         }
     }
 
-    private var additionalFieldsSection: some View {
-        Section("Location Details") {
+    private var tagsSection: some View {
+        Section("Tags") {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Tags")
                     Spacer()
                     Text("\(viewModel.tags.count)/\(CreateLocationViewModel.tagCountLimit) · \(CreateLocationViewModel.tagLengthLimit) characters each")
                         .font(.caption)
@@ -329,9 +347,17 @@ struct CreateLocationView: View {
                     Text(tagError)
                         .font(.caption)
                         .foregroundStyle(Color.red)
+                } else if viewModel.hasPendingTagInput {
+                    Text("Tap Add to include this tag, or clear the field before saving.")
+                        .font(.caption)
+                        .foregroundStyle(Color.destructive)
                 }
             }
+        }
+    }
 
+    private var locationDetailsSection: some View {
+        Section("Location Details") {
             limitedTextField("Parking", prompt: "Parking info", text: $viewModel.parking)
             limitedTextField("Entry Point", prompt: "Main entrance", text: $viewModel.entryPoint)
             limitedTextField("Access", prompt: "How to access", text: $viewModel.access)
@@ -341,6 +367,11 @@ struct CreateLocationView: View {
                 text: $viewModel.operatingHours,
                 limit: CreateLocationViewModel.operatingHoursLimit
             )
+        }
+    }
+
+    private var contactsAndPermitsSection: some View {
+        Section("Contacts & Permits") {
             limitedTextField(
                 "Contact Person",
                 prompt: nil,

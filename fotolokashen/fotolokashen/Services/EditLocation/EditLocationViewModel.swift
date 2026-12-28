@@ -88,14 +88,12 @@ final class EditLocationViewModel {
     // MARK: - Source of Truth
 
     let location: Location
-    @ObservationIgnored private let permanentPermission: @MainActor () -> Bool
     @ObservationIgnored private let assessmentOperations: EditLocationAssessmentOperations
 
     // MARK: - Form State (Basic Info)
 
     var locationName: String = ""
     var locationType: String = "OTHER"
-    var details: String = ""   // Maps to Location.details (free-text from iOS Create form)
 
     // MARK: - Form State (Production Details)
 
@@ -123,8 +121,6 @@ final class EditLocationViewModel {
     @ObservationIgnored private var originalContactPerson: String?
     @ObservationIgnored private var originalContactPhone: String?
     @ObservationIgnored private var originalRestrictions: String?
-    var indoorOutdoor: String = ""
-    var isPermanent: Bool = false
 
     // MARK: - Form State (Production Date)
 
@@ -133,7 +129,6 @@ final class EditLocationViewModel {
 
     // MARK: - Form State (UserSave fields)
 
-    var color: String = ""
     var tagsText: String = ""  // comma-separated
     private var visibilityWasEdited = false
     @ObservationIgnored private var storedVisibility: LocationVisibility?
@@ -218,14 +213,12 @@ final class EditLocationViewModel {
         case contactPerson
         case contactPhone
         case restrictions
-        case details
     }
 
     // MARK: - Init
 
     init(
         location: Location,
-        canManagePermanent: @escaping @MainActor () -> Bool = { false },
         saveOperations: SaveOperations? = nil,
         assessmentOperations: EditLocationAssessmentOperations? = nil,
         fetchPhotos: @escaping @MainActor (Int) async throws -> PhotosResponse = { locationID in
@@ -233,7 +226,6 @@ final class EditLocationViewModel {
         }
     ) {
         self.location = location
-        self.permanentPermission = canManagePermanent
         self.saveOperations = saveOperations ?? .production
         self.assessmentOperations = assessmentOperations ?? .production
         self.fetchPhotos = fetchPhotos
@@ -242,8 +234,6 @@ final class EditLocationViewModel {
     }
 
     // MARK: - Computed
-
-    var canManagePermanent: Bool { permanentPermission() }
 
     var parsedTags: [String] {
         tagsText
@@ -281,7 +271,6 @@ final class EditLocationViewModel {
         let original = originalValue(for: field)
         let limit = limit(for: field)
         guard value != (original ?? ""), value.utf16.count > limit else { return nil }
-        let label = label(for: field)
         let overBy = value.utf16.count - limit
         let unit = overBy == 1 ? "character" : "characters"
         return "\(limit)-character limit. (\(overBy) \(unit) over)."
@@ -370,7 +359,6 @@ final class EditLocationViewModel {
         case .contactPerson: contactPerson
         case .contactPhone: contactPhone
         case .restrictions: restrictions
-        case .details: details
         }
     }
 
@@ -385,14 +373,13 @@ final class EditLocationViewModel {
         case .contactPerson: originalContactPerson
         case .contactPhone: originalContactPhone
         case .restrictions: originalRestrictions
-        case .details: location.details
         }
     }
 
     private func limit(for field: LimitedTextField) -> Int {
         switch field {
         case .name: Self.nameLimit
-        case .productionNotes, .restrictions, .details: Self.textLimit2000
+        case .productionNotes, .restrictions: Self.textLimit2000
         case .operatingHours: Self.operatingHoursLimit
         case .contactPerson: Self.contactPersonLimit
         case .contactPhone: Self.contactPhoneLimit
@@ -411,7 +398,6 @@ final class EditLocationViewModel {
         case .contactPerson: "Contact person"
         case .contactPhone: "Contact phone"
         case .restrictions: "Restrictions"
-        case .details: "Details"
         }
     }
 
@@ -434,12 +420,8 @@ final class EditLocationViewModel {
     private func populateForm() {
         locationName = location.name
         locationType = location.type ?? "OTHER"
-        details = location.details ?? ""   // Populate from the `details` field (iOS Create form)
         productionNotes = location.productionNotes ?? ""
         populateWebMetadata()
-        indoorOutdoor = location.indoorOutdoor ?? ""
-        isPermanent = location.isPermanent ?? false
-        color = location.color ?? ""
         tagsText = (location.tags ?? []).joined(separator: ", ")
         visibility = location.confirmedVisibility
         visibilityWasEdited = false
@@ -808,11 +790,7 @@ extension EditLocationViewModel {
             || selectedDay != originalDay
             || productionNotes != (location.productionNotes ?? "")
             || webMetadataHasChanges
-            || indoorOutdoor != (location.indoorOutdoor ?? "")
-            || (canManagePermanent && isPermanent != (location.isPermanent ?? false))
-            || details != (location.details ?? "")
             || !tagsAreUnchanged
-            || color != (location.color ?? "")
             || visibilityWasEdited
             || !photosToDelete.isEmpty
             || !photoMetadataUpdates.isEmpty
@@ -930,7 +908,7 @@ extension EditLocationViewModel {
         }
         let excess = count - Self.textLimit2000
         let unit = excess == 1 ? "char" : "chars"
-        return "\(count) / \(Self.textLimit2000) chars.\(excess) \(unit) over."
+        return "\(count) / \(Self.textLimit2000) chars. \(excess) \(unit) over."
     }
 
     private func populateWebMetadata() {
@@ -957,17 +935,11 @@ extension EditLocationViewModel {
     func makeUpdateRequest() -> UpdateLocationRequest {
         let originalDay = location.productionDate.map(ProductionDate.canonical)
         let selectedDay = hasProductionDate ? ProductionDate.canonical(productionDate) : nil
-        func changedText(_ value: String, from original: String?) -> String? {
-            value == (original ?? "") ? nil : value
-        }
-
         var request = UpdateLocationRequest(
             name: locationName == location.name ? nil : locationName,
             type: locationType == (location.type ?? "OTHER") ? nil : locationType,
             productionDate: selectedDay != originalDay ? selectedDay : nil,
-            isPermanent: canManagePermanent && isPermanent != (location.isPermanent ?? false) ? isPermanent : nil,
             tags: tagsAreUnchanged ? nil : parsedTags,
-            color: changedText(color, from: location.color),
             visibility: visibilityWasEdited && visibility?.isConfirmed == true ? visibility : nil,
             expectedVisibilityVersion: visibilityWasEdited ? location.visibilityVersion : nil,
             expectedUserSaveId: visibilityWasEdited ? location.userSaveId : nil,
@@ -1007,14 +979,6 @@ extension EditLocationViewModel {
         Self.applyNullableText(
             access, original: originalAccess, field: .access,
             keyPath: \.access, to: &request
-        )
-        Self.applyNullableText(
-            details, original: location.details, field: .details,
-            keyPath: \.details, to: &request
-        )
-        Self.applyNullableText(
-            indoorOutdoor, original: location.indoorOutdoor, field: .indoorOutdoor,
-            keyPath: \.indoorOutdoor, to: &request
         )
         if originalDay != nil && selectedDay == nil {
             request.clearProductionDate()
@@ -1086,13 +1050,5 @@ extension EditLocationViewModel {
         } else {
             request[keyPath: keyPath] = value
         }
-    }
-}
-
-extension EditLocationViewModel {
-    var legacyIndoorOutdoor: String? {
-        guard let value = location.indoorOutdoor, !value.isEmpty,
-              !["indoor", "outdoor", "both"].contains(value) else { return nil }
-        return value
     }
 }
