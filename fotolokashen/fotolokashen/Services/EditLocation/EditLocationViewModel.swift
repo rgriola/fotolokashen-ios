@@ -88,6 +88,7 @@ final class EditLocationViewModel {
     // MARK: - Source of Truth
 
     let location: Location
+    @ObservationIgnored private let permanentPermission: @MainActor () -> Bool
     @ObservationIgnored private let assessmentOperations: EditLocationAssessmentOperations
 
     // MARK: - Form State (Basic Info)
@@ -132,7 +133,6 @@ final class EditLocationViewModel {
 
     // MARK: - Form State (UserSave fields)
 
-    var isFavorite: Bool = false
     var color: String = ""
     var tagsText: String = ""  // comma-separated
     private var visibilityWasEdited = false
@@ -225,6 +225,7 @@ final class EditLocationViewModel {
 
     init(
         location: Location,
+        canManagePermanent: @escaping @MainActor () -> Bool = { false },
         saveOperations: SaveOperations? = nil,
         assessmentOperations: EditLocationAssessmentOperations? = nil,
         fetchPhotos: @escaping @MainActor (Int) async throws -> PhotosResponse = { locationID in
@@ -232,6 +233,7 @@ final class EditLocationViewModel {
         }
     ) {
         self.location = location
+        self.permanentPermission = canManagePermanent
         self.saveOperations = saveOperations ?? .production
         self.assessmentOperations = assessmentOperations ?? .production
         self.fetchPhotos = fetchPhotos
@@ -240,6 +242,8 @@ final class EditLocationViewModel {
     }
 
     // MARK: - Computed
+
+    var canManagePermanent: Bool { permanentPermission() }
 
     var parsedTags: [String] {
         tagsText
@@ -280,11 +284,11 @@ final class EditLocationViewModel {
         let label = label(for: field)
         let overBy = value.utf16.count - limit
         let unit = overBy == 1 ? "character" : "characters"
-        return "\(label) is \(overBy) \(unit) over the \(limit)-character limit. Shorten it before saving."
+        return "\(limit)-character limit. (\(overBy) \(unit) over)."
     }
 
     func characterCountText(for field: LimitedTextField) -> String {
-        "\(textValue(for: field).utf16.count) of \(limit(for: field)) characters"
+        "\(textValue(for: field).utf16.count) of \(limit(for: field)) chars"
     }
 
     func accessibilityHint(for field: LimitedTextField) -> String {
@@ -293,7 +297,7 @@ final class EditLocationViewModel {
             return message
         }
         if textValue(for: field).utf16.count > limit(for: field) {
-            return "\(feedback) Shorten it to \(limit(for: field)) characters or fewer to change it."
+            return "\(feedback) Shorten it to \(limit(for: field)) chars or fewer to change it."
         }
         return "\(feedback). Maximum \(limit(for: field)) characters."
     }
@@ -435,7 +439,6 @@ final class EditLocationViewModel {
         populateWebMetadata()
         indoorOutdoor = location.indoorOutdoor ?? ""
         isPermanent = location.isPermanent ?? false
-        isFavorite = location.isFavorite ?? false
         color = location.color ?? ""
         tagsText = (location.tags ?? []).joined(separator: ", ")
         visibility = location.confirmedVisibility
@@ -636,6 +639,10 @@ final class EditLocationViewModel {
 }
 
 extension EditLocationViewModel {
+    enum AssessmentField: CaseIterable {
+        case lighting, power, facilities, camera, lodging
+    }
+
     /// End this save's lock; bindings captured before or during it stay stale.
     func finishSave(_ prepared: PreparedSave) {
         guard activeSaveID == prepared.id else { return }
@@ -802,10 +809,9 @@ extension EditLocationViewModel {
             || productionNotes != (location.productionNotes ?? "")
             || webMetadataHasChanges
             || indoorOutdoor != (location.indoorOutdoor ?? "")
-            || isPermanent != (location.isPermanent ?? false)
+            || (canManagePermanent && isPermanent != (location.isPermanent ?? false))
             || details != (location.details ?? "")
             || !tagsAreUnchanged
-            || isFavorite != (location.isFavorite ?? false)
             || color != (location.color ?? "")
             || visibilityWasEdited
             || !photosToDelete.isEmpty
@@ -891,11 +897,7 @@ extension EditLocationViewModel {
 
     private var webMetadataIsValid: Bool {
         (!hasAuthorizedSavedFields || permitCostIsValid)
-            && !assessmentFieldIsInvalid(assessmentLighting, original: originalAssessment?.lighting)
-            && !assessmentFieldIsInvalid(assessmentPower, original: originalAssessment?.power)
-            && !assessmentFieldIsInvalid(assessmentFacilities, original: originalAssessment?.facilities)
-            && !assessmentFieldIsInvalid(assessmentCamera, original: originalAssessment?.camera)
-            && !assessmentFieldIsInvalid(assessmentLodging, original: originalAssessment?.lodging)
+            && AssessmentField.allCases.allSatisfy { assessmentValidationMessage(for: $0) == nil }
     }
 
     private var assessmentHasChanges: Bool {
@@ -907,10 +909,28 @@ extension EditLocationViewModel {
             || assessmentLodging != (originalAssessment?.lodging ?? "")
     }
 
-    private func assessmentFieldIsInvalid(_ value: String, original: String?) -> Bool {
-        isSiteAssessmentAvailable
-            && value != (original ?? "")
-            && value.utf16.count > Self.textLimit2000
+    func assessmentValidationMessage(for field: AssessmentField) -> String? {
+        let value: String
+        let original: String?
+        switch field {
+        case .lighting:
+            (value, original) = (assessmentLighting, originalAssessment?.lighting)
+        case .power:
+            (value, original) = (assessmentPower, originalAssessment?.power)
+        case .facilities:
+            (value, original) = (assessmentFacilities, originalAssessment?.facilities)
+        case .camera:
+            (value, original) = (assessmentCamera, originalAssessment?.camera)
+        case .lodging:
+            (value, original) = (assessmentLodging, originalAssessment?.lodging)
+        }
+        let count = value.utf16.count
+        guard isSiteAssessmentAvailable, value != (original ?? ""), count > Self.textLimit2000 else {
+            return nil
+        }
+        let excess = count - Self.textLimit2000
+        let unit = excess == 1 ? "char" : "chars"
+        return "\(count) / \(Self.textLimit2000) chars.\(excess) \(unit) over."
     }
 
     private func populateWebMetadata() {
@@ -945,9 +965,8 @@ extension EditLocationViewModel {
             name: locationName == location.name ? nil : locationName,
             type: locationType == (location.type ?? "OTHER") ? nil : locationType,
             productionDate: selectedDay != originalDay ? selectedDay : nil,
-            isPermanent: isPermanent == (location.isPermanent ?? false) ? nil : isPermanent,
+            isPermanent: canManagePermanent && isPermanent != (location.isPermanent ?? false) ? isPermanent : nil,
             tags: tagsAreUnchanged ? nil : parsedTags,
-            isFavorite: isFavorite == (location.isFavorite ?? false) ? nil : isFavorite,
             color: changedText(color, from: location.color),
             visibility: visibilityWasEdited && visibility?.isConfirmed == true ? visibility : nil,
             expectedVisibilityVersion: visibilityWasEdited ? location.visibilityVersion : nil,

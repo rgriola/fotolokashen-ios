@@ -380,6 +380,7 @@ extension LocationDetailView {
             // Edit location sheet (owner mode)
             EditLocationView(
                 location: currentLocation,
+                canManagePermanent: { authService.isAuthenticated && authService.currentUser?.isAdmin == true },
                 onLocationUpdated: { updated in
                     let generation = viewModel.recordEdited(updated)
                     Task { await viewModel.reloadEdited(generation) }
@@ -882,15 +883,6 @@ struct LocationDetailMetadata {
             return Field(label: label, value: value)
         }
 
-        let identity = [
-            field("Created", LocationDetailTimestamp.display(location.createdAt)),
-            field("Last Modified", LocationDetailTimestamp.display(location.lastModifiedAt)),
-            field("Saved", LocationDetailTimestamp.display(location.savedAt)),
-            field("Place ID", location.placeId),
-            field("Location Details", location.details)
-        ].compactMap { $0 }
-        append("Location", icon: "mappin.and.ellipse", fields: identity)
-
         var production: [Field] = []
         if let date = location.productionDate {
             production.append(Field(
@@ -905,6 +897,14 @@ struct LocationDetailMetadata {
             production.append(Field(label: "Tags", value: tags.joined(separator: ", ")))
         }
         append("Production", icon: "calendar", fields: production)
+
+        let identity = [
+            field("Created", LocationDetailTimestamp.display(location.createdAt)),
+            field("Last Modified", LocationDetailTimestamp.display(location.lastModifiedAt)),
+            field("Saved", LocationDetailTimestamp.display(location.savedAt)),
+            field("Place ID", location.placeId)
+        ].compactMap { $0 }
+        append("Location", icon: "mappin.and.ellipse", fields: identity)
 
         var environment: [Field] = []
         if let value = field("Best Time of Day", location.bestTimeOfDay) {

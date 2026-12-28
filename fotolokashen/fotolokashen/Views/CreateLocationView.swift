@@ -213,7 +213,7 @@ struct CreateLocationView: View {
         Section("Location Info") {
             // Name (required, 50 chars)
             VStack(alignment: .leading, spacing: 4) {
-                TextField("Location Name (required)", text: $viewModel.locationName)
+                TextField("Location Title (required)", text: $viewModel.locationName)
                     .textInputAutocapitalization(.words)
                     .submitLabel(.next)
                     .onChange(of: viewModel.locationName) { _, _ in viewModel.enforceLimits() }
@@ -233,23 +233,6 @@ struct CreateLocationView: View {
                 }
             }
 
-            // Details (optional, 500 chars)
-            VStack(alignment: .leading, spacing: 4) {
-                TextField("Location Details (optional)", text: $viewModel.locationDetails, axis: .vertical)
-                    .lineLimit(3...6)
-                    .textInputAutocapitalization(.sentences)
-                    .submitLabel(.done)
-                    .onChange(of: viewModel.locationDetails) { _, _ in viewModel.enforceLimits() }
-                HStack {
-                    Spacer()
-                    if viewModel.locationDetails.utf16.count > 400 {
-                        Text("\(viewModel.locationDetails.utf16.count)/\(CreateLocationViewModel.detailsLimit)")
-                            .font(.caption)
-                            .foregroundStyle(viewModel.locationDetails.utf16.count >= CreateLocationViewModel.detailsLimit ? Color.red : Color.secondary)
-                    }
-                }
-            }
-
             Picker("Type", selection: $viewModel.locationType) {
                 ForEach(CreateLocationViewModel.locationTypes, id: \.self) { type in
                     Text(type).tag(type)
@@ -258,11 +241,35 @@ struct CreateLocationView: View {
         }
     }
 
+    private var productionDateSection: some View {
+        Section("Production Date") {
+            Toggle("Production Date", isOn: $viewModel.hasProductionDate)
+                .tint(.brand)
+                .onChange(of: viewModel.hasProductionDate) { _, newValue in
+                    viewModel.didChangeHasProductionDate(newValue)
+                }
+
+            if viewModel.hasProductionDate {
+                DatePicker(
+                    "Set",
+                    selection: Binding(
+                        get: { viewModel.productionDate ?? ProductionDate.today() },
+                        set: { viewModel.productionDate = $0 }
+                    ),
+                    displayedComponents: [.date]
+                )
+                .datePickerStyle(.compact)
+                .accessibilityLabel("Production Date")
+                .environment(\.calendar, ProfileDate.calendar)
+                .environment(\.timeZone, ProfileDate.timeZone)
+            }
+        }
+    }
+
     private var productionNotesSection: some View {
         Section("Production Notes") {
-            TextField("Production Notes (optional)", text: $viewModel.productionNotes, axis: .vertical)
-                .lineLimit(3...6)
-                .textInputAutocapitalization(.sentences)
+            ProductionNotesEditor(text: $viewModel.productionNotes)
+                .accessibilityLabel("Production notes")
             Text("\(viewModel.productionNotes.utf16.count)/\(CreateLocationViewModel.productionNotesLimit) characters")
                 .font(.caption)
                 .foregroundStyle(
@@ -431,31 +438,6 @@ struct CreateLocationView: View {
                         .font(.caption)
                         .foregroundStyle(Color.secondary)
                 }
-            }
-        }
-    }
-
-    private var productionDateSection: some View {
-        Section("Production Date") {
-            Toggle("Production Date", isOn: $viewModel.hasProductionDate)
-                .tint(.brand)
-                .onChange(of: viewModel.hasProductionDate) { _, newValue in
-                    viewModel.didChangeHasProductionDate(newValue)
-                }
-
-            if viewModel.hasProductionDate {
-                DatePicker(
-                    "Date",
-                    selection: Binding(
-                        get: { viewModel.productionDate ?? ProductionDate.today() },
-                        set: { viewModel.productionDate = $0 }
-                    ),
-                    displayedComponents: [.date]
-                )
-                .datePickerStyle(.compact)
-                .accessibilityLabel("Production Date")
-                .environment(\.calendar, ProfileDate.calendar)
-                .environment(\.timeZone, ProfileDate.timeZone)
             }
         }
     }

@@ -113,13 +113,6 @@ struct LocationRow: View {
                     )
                 }
 
-                // Favorite indicator
-                if location.isFavorite == true {
-                    Image(systemName: AppIcons.heartFilled)
-                        .font(.caption2)
-                        .foregroundStyle(Color.destructive)
-                }
-
                 // Attribution (friend/public locations)
                 if let attributionText {
                     Text(attributionText)

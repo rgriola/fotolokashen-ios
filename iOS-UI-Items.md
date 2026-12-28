@@ -47,3 +47,6 @@ For Permit Section Create and Edit:
 - Remove Any switch or button controlling Permit Cost field value; user is entering this manually. 
 - Permit Cost field value only accepts numbers [0-9] to 2 decimal places. Set Default/Minimum value to 0.00 [No Negative Numbers], Max Value 99999.99; There must be a numerical value to save.
 - Do not add currency symbol;
+
+>> 
+swiftlint lint --no-cache

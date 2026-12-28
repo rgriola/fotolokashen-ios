@@ -36,6 +36,7 @@ struct EditLocationView: View {
 
     init(
         location: Location,
+        canManagePermanent: @escaping @MainActor () -> Bool = { false },
         onLocationUpdated: ((Location) -> Void)? = nil,
         onVisibilityUnconfirmed: ((Location?) -> Void)? = nil,
         onSavePartiallyCompleted: ((Location?) -> Void)? = nil,
@@ -45,7 +46,9 @@ struct EditLocationView: View {
         self.onVisibilityUnconfirmed = onVisibilityUnconfirmed
         self.onSavePartiallyCompleted = onSavePartiallyCompleted
         self.onPhotoAdditionsChanged = onPhotoAdditionsChanged
-        _viewModel = State(initialValue: EditLocationViewModel(location: location))
+        _viewModel = State(initialValue: EditLocationViewModel(
+            location: location, canManagePermanent: canManagePermanent
+        ))
     }
 
     private var location: Location { viewModel.location }
@@ -78,9 +81,18 @@ struct EditLocationView: View {
     var body: some View {
         NavigationStack {
             Form {
+                photosSection
+
                 basicInfoSection
+
+                productionDateSection
+                productionNotesSection
+                    .disabled(viewModel.siteAssessmentAvailability == .loading)
+                tagsSection
+
                 productionDetailsSection
                     .disabled(viewModel.siteAssessmentAvailability == .loading)
+
                 if viewModel.hasAuthorizedSavedFields {
                     contactsAndPermitsSection
                 } else if case .loading = viewModel.siteAssessmentAvailability {
@@ -89,27 +101,31 @@ struct EditLocationView: View {
                     }
                 } else {
                     Section("Contacts & Permits") {
-                        Text("Contact and permit details are unavailable without a confirmed owner-access response.")
+                        Text("Owner access only.")
                             .foregroundStyle(Color.secondary)
                     }
                 }
-                if viewModel.isSiteAssessmentAvailable {
+
+                switch viewModel.siteAssessmentAvailability {
+                case .available:
                     siteAssessmentSection
-                } else if case .loading = viewModel.siteAssessmentAvailability {
+
+                case .loading:
                     Section("Site Assessment") {
                         ProgressView("Checking assessment access…")
                     }
-                } else if case .failed = viewModel.siteAssessmentAvailability {
+
+                case .failed:
                     Section("Site Assessment") {
-                        Text("Assessment fields are unavailable. Other location edits can still be saved.")
+                        Text("Assessment fields are unavailable")
                             .foregroundStyle(Color.secondary)
                     }
+
+                case .unavailable:
+                    EmptyView()
                 }
+
                 visibilitySection
-                productionDateSection
-               // notesSection. This is being retired and replaced by the Site Assessment section
-                tagsSection
-                photosSection
                 locationInfoSection
             }
             .disabled(!viewModel.canEdit)
@@ -234,12 +250,16 @@ struct EditLocationView: View {
 
     private var basicInfoSection: some View {
         Section {
-            TextField("Title", text: viewModel.editableBinding($viewModel.locationName))
-                .textInputAutocapitalization(.words)
-                .fontWeight(.bold)
-                .accessibilityLabel("Title")
-                .accessibilityHint(viewModel.accessibilityHint(for: .name))
-            fieldLimitFeedback(.name)
+            validatedTextField("Title", message: viewModel.validationMessage(for: .name)) {
+                TextField("Title", text: viewModel.editableBinding($viewModel.locationName))
+                    .textInputAutocapitalization(.words)
+                    .fontWeight(.bold)
+                    .accessibilityLabel("Title")
+                    .accessibilityHint(viewModel.accessibilityHint(for: .name))
+            }
+            if viewModel.validationMessage(for: .name) == nil {
+                fieldLimitFeedback(.name)
+            }
 
             Picker("Type", selection: viewModel.editableBinding($viewModel.locationType)) {
                 ForEach(LocationTypeColors.standardTypes, id: \.self) { type in
@@ -251,9 +271,6 @@ struct EditLocationView: View {
                     .tag(type)
                 }
             }
-            // Favorite is deprecated. 
-            Toggle("Favorite", isOn: viewModel.editableBinding($viewModel.isFavorite))
-                .tint(.yellow)
         } header: {
             Label("Location", systemImage: AppIcons.info)
         }
@@ -378,40 +395,50 @@ struct EditLocationView: View {
         }
     }
 
-    // Parking, Entry Point, Access are moved to new Site Assesment 
-    private var productionDetailsSection: some View {
+    private var productionNotesSection: some View {
         Section {
-            TextField("Production Notes", text: viewModel.editableBinding($viewModel.productionNotes), axis: .vertical)
-                .lineLimit(3...6)
+            ProductionNotesEditor(text: viewModel.editableBinding($viewModel.productionNotes))
                 .accessibilityLabel("Production notes")
                 .accessibilityHint(viewModel.accessibilityHint(for: .productionNotes))
             fieldLimitFeedback(.productionNotes)
-
-            TextField("Entry Point", text: viewModel.editableBinding($viewModel.entryPoint))
-                .accessibilityLabel("Entry point")
-                .accessibilityHint(viewModel.accessibilityHint(for: .entryPoint))
-            fieldLimitFeedback(.entryPoint)
-
-            TextField("Parking", text: viewModel.editableBinding($viewModel.parking))
-                .accessibilityLabel("Parking")
-                .accessibilityHint(viewModel.accessibilityHint(for: .parking))
-            fieldLimitFeedback(.parking)
-
-            TextField("Access", text: viewModel.editableBinding($viewModel.access))
-                .accessibilityLabel("Access")
-                .accessibilityHint(viewModel.accessibilityHint(for: .access))
-            fieldLimitFeedback(.access)
-
-            TextField("Operating Hours", text: viewModel.editableBinding($viewModel.operatingHours), axis: .vertical)
-                .lineLimit(2...4)
-                .accessibilityLabel("Operating hours")
-                .accessibilityHint(viewModel.accessibilityHint(for: .operatingHours))
-            fieldLimitFeedback(.operatingHours)
-
-            Toggle("Permanent Location", isOn: viewModel.editableBinding($viewModel.isPermanent))
-                .tint(.green)
         } header: {
             Label("Production Notes", systemImage: AppIcons.film)
+        }
+    }
+
+    private var productionDetailsSection: some View {
+        Section {
+            validatedTextField("Parking", message: viewModel.validationMessage(for: .parking)) {
+                TextField("Add details", text: viewModel.editableBinding($viewModel.parking))
+                    .accessibilityLabel("Parking")
+                    .accessibilityHint(viewModel.accessibilityHint(for: .parking))
+            }
+
+            validatedTextField("Entry Point", message: viewModel.validationMessage(for: .entryPoint)) {
+                TextField("Add details", text: viewModel.editableBinding($viewModel.entryPoint))
+                    .accessibilityLabel("Entry point")
+                    .accessibilityHint(viewModel.accessibilityHint(for: .entryPoint))
+            }
+
+            validatedTextField("Access", message: viewModel.validationMessage(for: .access)) {
+                TextField("Add details", text: viewModel.editableBinding($viewModel.access))
+                    .accessibilityLabel("Access")
+                    .accessibilityHint(viewModel.accessibilityHint(for: .access))
+            }
+
+            validatedTextField("Operating Hours", message: viewModel.validationMessage(for: .operatingHours)) {
+                TextField("Add details", text: viewModel.editableBinding($viewModel.operatingHours), axis: .vertical)
+                    .lineLimit(2...4)
+                    .accessibilityLabel("Operating hours")
+                    .accessibilityHint(viewModel.accessibilityHint(for: .operatingHours))
+            }
+
+            if viewModel.canManagePermanent {
+                Toggle("Permanent Location", isOn: viewModel.editableBinding($viewModel.isPermanent))
+                    .tint(.green)
+            }
+        } header: {
+            Label("Location Details", systemImage: AppIcons.info)
         }
     }
 
@@ -752,77 +779,100 @@ private extension EditLocationView {
 
     var contactsAndPermitsSection: some View {
         Section {
-            TextField("Contact Person", text: viewModel.editableBinding($viewModel.contactPerson))
-                .textInputAutocapitalization(.words)
-                .accessibilityLabel("Contact person")
-                .accessibilityHint(viewModel.accessibilityHint(for: .contactPerson))
-            fieldLimitFeedback(.contactPerson)
+            validatedTextField("Contact Person", message: viewModel.validationMessage(for: .contactPerson)) {
+                TextField("Add details", text: viewModel.editableBinding($viewModel.contactPerson))
+                    .textInputAutocapitalization(.words)
+                    .accessibilityLabel("Contact person")
+                    .accessibilityHint(viewModel.accessibilityHint(for: .contactPerson))
+            }
 
-            TextField("Contact Phone", text: viewModel.editableBinding($viewModel.contactPhone))
-                .keyboardType(.phonePad)
-                .accessibilityLabel("Contact phone")
-                .accessibilityHint(viewModel.accessibilityHint(for: .contactPhone))
-            fieldLimitFeedback(.contactPhone)
+            validatedTextField("Contact Phone", message: viewModel.validationMessage(for: .contactPhone)) {
+                TextField("Add details", text: viewModel.editableBinding($viewModel.contactPhone))
+                    .keyboardType(.phonePad)
+                    .accessibilityLabel("Contact phone")
+                    .accessibilityHint(viewModel.accessibilityHint(for: .contactPhone))
+            }
 
-            LabeledContent("Permit Cost") {
+            validatedTextField(
+                "Permit Cost",
+                message: viewModel.permitCostIsValid
+                    ? nil : "Enter a permit cost from 0.00 to 99999.99 with up to 2 decimal places."
+            ) {
                 TextField("0.00", text: viewModel.editableBinding($viewModel.permitCostText))
                     .keyboardType(.decimalPad)
                     .multilineTextAlignment(.trailing)
                     .accessibilityLabel("Permit cost")
                     .accessibilityHint(permitCostAccessibilityHint)
             }
-            if !viewModel.permitCostIsValid {
-                Text("Enter a permit cost from 0.00 to 99999.99 with up to 2 decimal places.")
-                    .font(.footnote)
-                    .foregroundStyle(Color.destructive)
-            }
 
-            TextField("Restrictions", text: viewModel.editableBinding($viewModel.restrictions), axis: .vertical)
-                .lineLimit(3...6)
-                .accessibilityLabel("Restrictions")
-                .accessibilityHint(viewModel.accessibilityHint(for: .restrictions))
-            fieldLimitFeedback(.restrictions)
+            validatedTextField("Restrictions", message: viewModel.validationMessage(for: .restrictions)) {
+                TextField("Add details", text: viewModel.editableBinding($viewModel.restrictions), axis: .vertical)
+                    .lineLimit(3...6)
+                    .accessibilityLabel("Restrictions")
+                    .accessibilityHint(viewModel.accessibilityHint(for: .restrictions))
+            }
         } header: {
             Label("Contacts & Permits", systemImage: AppIcons.info)
         }
     }
 
     var siteAssessmentSection: some View {
-        Section("Site Assessment") {
-            assessmentTextField("Lighting", text: $viewModel.assessmentLighting)
-            assessmentTextField("Power", text: $viewModel.assessmentPower)
-            assessmentTextField("Facilities", text: $viewModel.assessmentFacilities)
-            assessmentTextField("Camera Department", text: $viewModel.assessmentCamera)
-            assessmentTextField("Lodging", text: $viewModel.assessmentLodging)
+        Section("Site Assessment\nmax 2k chars per field") {
+            assessmentTextField("Lighting", field: .lighting, text: $viewModel.assessmentLighting)
+            assessmentTextField("Power", field: .power, text: $viewModel.assessmentPower)
+            assessmentTextField("Facilities", field: .facilities, text: $viewModel.assessmentFacilities)
+            assessmentTextField("Camera Department", field: .camera, text: $viewModel.assessmentCamera)
+            assessmentTextField("Lodging", field: .lodging, text: $viewModel.assessmentLodging)
         }
     }
 
-    func assessmentTextField(_ title: String, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            TextField(title, text: viewModel.editableBinding(text), axis: .vertical)
+    func assessmentTextField(
+        _ title: String, field: EditLocationViewModel.AssessmentField, text: Binding<String>
+    ) -> some View {
+        let message = viewModel.assessmentValidationMessage(for: field)
+        return validatedTextField(title, message: message) {
+            TextField("Add details", text: viewModel.editableBinding(text), axis: .vertical)
                 .lineLimit(2...5)
                 .accessibilityLabel(title)
-                .accessibilityHint(assessmentAccessibilityHint(for: text.wrappedValue))
-            Text("\(text.wrappedValue.utf16.count)/\(EditLocationViewModel.textLimit2000) characters")
-                .font(.caption)
-                .foregroundStyle(
-                    text.wrappedValue.utf16.count > EditLocationViewModel.textLimit2000
-                        ? Color.destructive : Color.secondary
-                )
+                .accessibilityHint(assessmentAccessibilityHint(for: text.wrappedValue, message: message))
         }
     }
 
-    func assessmentAccessibilityHint(for value: String) -> String {
+    func validatedTextField<Content: View>(
+        _ title: String, message: String?, @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.headline)
+            content()
+                .padding(8)
+                .overlay {
+                    if message != nil {
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(Color.destructive, lineWidth: 1)
+                    }
+                }
+            if let message {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(Color.destructive)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    func assessmentAccessibilityHint(for value: String, message: String?) -> String {
+        if let message { return message }
         let count = value.utf16.count
         let limit = EditLocationViewModel.textLimit2000
         if count > limit {
-            return "\(count) characters. Exceeds the \(limit)-character limit; shorten it if you want to change this field."
+            return "\(count) characters. This existing value is preserved while unchanged; shorten it to change it."
         }
         return "\(count) of \(limit) characters."
     }
 
     var permitCostAccessibilityHint: String {
-        return "Enter a number from 0.00 to 99999.99 with up to 2 decimal places."
+        return "Value must be between 0.00 to 99999.99."
     }
 }
 
@@ -862,7 +912,6 @@ private struct MarkPhotoForDeletionButton: View {
             thumbnailUrl: nil,
             userSaveId: 1,
             productionNotes: "Good lighting in the morning",
-            isFavorite: true,
             tags: ["sunset", "golden-hour"]
         )
     )

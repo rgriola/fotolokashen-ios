@@ -1,15 +1,59 @@
 import CoreLocation
 @testable import fotolokashen
 import Foundation
+import SwiftUI
 import UIKit
 import XCTest
 
 nonisolated final class CreateLocationFlowTests: XCTestCase {
     @MainActor
+    func testProductionNotesEditorStaysBoundedAndScrollableAfterLongInput() async throws {
+        let draft = NSMutableString(string: "Initial notes")
+        let binding = Binding<String>(
+            get: { draft as String },
+            set: { draft.setString($0) }
+        )
+        let host = UIHostingController(rootView: Form { ProductionNotesEditor(text: binding) })
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previousKeyWindow?.makeKey()
+        }
+        try await Task.sleep(for: .milliseconds(500))
+
+        func findTextView(in view: UIView) -> UITextView? {
+            if let textView = view as? UITextView { return textView }
+            return view.subviews.lazy.compactMap { findTextView(in: $0) }.first
+        }
+
+        let textView = try XCTUnwrap(findTextView(in: host.view))
+        let originalHeight = textView.bounds.height
+        textView.becomeFirstResponder()
+        let pastedText = String(repeating: "Long production note. ", count: 150)
+        textView.insertText(pastedText)
+        try await Task.sleep(for: .milliseconds(500))
+        host.view.layoutIfNeeded()
+
+        XCTAssertEqual(draft as String, "Initial notes" + pastedText)
+        XCTAssertEqual(textView.bounds.height, originalHeight, accuracy: 1)
+        XCTAssertTrue(textView.isScrollEnabled)
+        XCTAssertGreaterThan(textView.contentSize.height, textView.bounds.height)
+        textView.setContentOffset(
+            CGPoint(x: 0, y: textView.contentSize.height - textView.bounds.height),
+            animated: false
+        )
+        XCTAssertGreaterThan(textView.contentOffset.y, 0)
+    }
+
+    @MainActor
     func testSaveRequiresSelectedLocation() {
         let viewModel = CreateLocationViewModel(photoLocation: nil)
         viewModel.locationName = "Park"
-        viewModel.locationDetails = "Great spot"
 
         XCTAssertFalse(viewModel.canSave(photoCount: 1), "No selected location = no save")
     }
@@ -36,7 +80,6 @@ nonisolated final class CreateLocationFlowTests: XCTestCase {
             photoLocation: CLLocation(latitude: 40.7, longitude: -74)
         )
         viewModel.locationName = "Park"
-        viewModel.locationDetails = "Details"
         viewModel.productionNotes = String(repeating: "x", count: 2001)
         let photos = PhotoPickerViewModel()
         photos.photos = [PipelinePhoto(source: .camera, image: UIImage())]
@@ -44,7 +87,6 @@ nonisolated final class CreateLocationFlowTests: XCTestCase {
         await viewModel.save(using: photos)
 
         XCTAssertEqual(viewModel.locationName, "Park")
-        XCTAssertEqual(viewModel.locationDetails, "Details")
         XCTAssertEqual(viewModel.productionNotes.count, 2001)
         XCTAssertEqual(photos.photos.count, 1)
         XCTAssertFalse(viewModel.isSaving)
@@ -75,7 +117,6 @@ nonisolated final class CreateLocationFlowTests: XCTestCase {
             locationService: LocationService(apiClient: client)
         )
         viewModel.locationName = "Park"
-        viewModel.locationDetails = ""
         viewModel.productionNotes = " \n "
         let photos = PhotoPickerViewModel()
         photos.photos = [PipelinePhoto(source: .camera, image: UIImage())]

@@ -2,6 +2,11 @@ import Foundation
 import XCTest
 @testable import fotolokashen
 
+@MainActor
+private final class PermanentPermissionState {
+    var isAdmin = false
+}
+
 nonisolated final class EditLocationRequestEncodingTests: XCTestCase {
     @MainActor
     func testEditOmitsUnchangedFieldsAndExplicitlyClearsExistingFields() throws {
@@ -22,14 +27,14 @@ nonisolated final class EditLocationRequestEncodingTests: XCTestCase {
         edit.details = ""
         edit.indoorOutdoor = ""
         edit.tagsText = ""
-        edit.isFavorite = false
         let payload = try encodedPayload(edit.makeUpdateRequest())
         XCTAssertTrue(payload["productionNotes"] is NSNull)
         XCTAssertTrue(payload["parking"] is NSNull)
         XCTAssertTrue(payload["details"] is NSNull)
         XCTAssertTrue(payload["indoorOutdoor"] is NSNull)
         XCTAssertEqual(payload["tags"] as? [String], [])
-        XCTAssertEqual(payload["isFavorite"] as? Bool, false)
+        XCTAssertNil(payload["isFavorite"])
+        XCTAssertEqual(edit.location.isFavorite, true)
         XCTAssertNil(payload["notes"])
         XCTAssertNil(payload["isPermanent"])
     }
@@ -83,6 +88,71 @@ nonisolated final class EditLocationRequestEncodingTests: XCTestCase {
         XCTAssertNil(prepared.request.productionNotes)
         XCTAssertNil(prepared.request.entryPoint)
         XCTAssertNil(prepared.request.access)
+    }
+
+    @MainActor
+    func testEditingProductionNotesPreservesRetiredLocationDetails() throws {
+        let json = """
+        {"id":1,"name":"Spot","lat":1,"lng":2,"createdAt":"2026-01-01T00:00:00Z",
+         "details":"Legacy details","productionNotes":"Existing"}
+        """
+        let location = try JSONDecoder().decode(Location.self, from: Data(json.utf8))
+        let edit = EditLocationViewModel(location: location)
+        edit.productionNotes = "Updated"
+        let payload = try encodedPayload(edit.makeUpdateRequest())
+        XCTAssertEqual(payload["productionNotes"] as? String, "Updated")
+        XCTAssertNil(payload["details"])
+    }
+
+    @MainActor
+    func testEditingPreservesExistingFavoriteValues() throws {
+        for favorite in [true, false, nil] as [Bool?] {
+            var location = Location(
+                id: 1, name: "Spot", address: "Street", latitude: 1, longitude: 2,
+                type: "BROLL", createdAt: "2026-01-01T00:00:00Z",
+                photosCount: nil, thumbnailUrl: nil
+            )
+            location.isFavorite = favorite
+            let edit = EditLocationViewModel(location: location)
+            edit.productionNotes = "Updated"
+            let payload = try encodedPayload(edit.makeUpdateRequest())
+            XCTAssertEqual(payload["productionNotes"] as? String, "Updated")
+            XCTAssertNil(payload["isFavorite"])
+            XCTAssertEqual(edit.location.isFavorite, favorite)
+        }
+    }
+
+    @MainActor
+    func testPermanentStatusRequiresCurrentAdminPermission() throws {
+        let json = """
+        {"id":1,"name":"Spot","lat":1,"lng":2,"createdAt":"2026-01-01T00:00:00Z",
+         "isPermanent":true}
+        """
+        let location = try JSONDecoder().decode(Location.self, from: Data(json.utf8))
+        let permission = PermanentPermissionState()
+        let edit = EditLocationViewModel(location: location, canManagePermanent: { permission.isAdmin })
+        XCTAssertFalse(edit.canManagePermanent)
+        edit.isPermanent = false
+        XCTAssertFalse(edit.hasChanges)
+        XCTAssertNil(try encodedPayload(edit.makeUpdateRequest())["isPermanent"])
+        edit.productionNotes = "Updated"
+        XCTAssertEqual(try encodedPayload(edit.makeUpdateRequest())["productionNotes"] as? String, "Updated")
+        XCTAssertNil(try encodedPayload(edit.makeUpdateRequest())["isPermanent"])
+
+        permission.isAdmin = true
+        XCTAssertTrue(edit.canManagePermanent)
+        XCTAssertEqual(try encodedPayload(edit.makeUpdateRequest())["isPermanent"] as? Bool, false)
+        permission.isAdmin = false
+        XCTAssertNil(try encodedPayload(edit.makeUpdateRequest())["isPermanent"])
+
+        let regularLocation = Location(
+            id: 2, name: "Spot", address: "Street", latitude: 1, longitude: 2,
+            type: "BROLL", createdAt: "2026-01-01T00:00:00Z",
+            photosCount: nil, thumbnailUrl: nil, isPermanent: false
+        )
+        let adminEdit = EditLocationViewModel(location: regularLocation, canManagePermanent: { true })
+        adminEdit.isPermanent = true
+        XCTAssertEqual(try encodedPayload(adminEdit.makeUpdateRequest())["isPermanent"] as? Bool, true)
     }
 
     @MainActor
