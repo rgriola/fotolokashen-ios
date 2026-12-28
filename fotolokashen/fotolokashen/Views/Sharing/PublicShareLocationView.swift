@@ -132,10 +132,6 @@ struct PublicShareLocationView: View {
                                     DetailRow(label: "Best Time of Day", value: value)
                                         .accessibilityElement(children: .combine)
                                 }
-                                if let value = nonEmpty(location.indoorOutdoor) {
-                                    DetailRow(label: "Indoor/Outdoor", value: value)
-                                        .accessibilityElement(children: .combine)
-                                }
                                 if let value = nonEmpty(location.operatingHours) {
                                     DetailRow(label: "Operating Hours", value: value)
                                         .accessibilityElement(children: .combine)
@@ -374,7 +370,6 @@ struct PublicShareLocationView: View {
             location.entryPoint,
             location.parking,
             location.bestTimeOfDay,
-            location.indoorOutdoor,
             location.operatingHours
         ].contains { nonEmpty($0) != nil }
     }

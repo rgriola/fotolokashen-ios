@@ -325,12 +325,6 @@ struct CreateLocationView: View {
                 }
             }
 
-            Picker("Environment", selection: $viewModel.indoorOutdoor) {
-                Text("Indoor").tag("indoor")
-                Text("Outdoor").tag("outdoor")
-                Text("Both").tag("both")
-            }
-
             limitedTextField("Parking", prompt: "Parking info", text: $viewModel.parking)
             limitedTextField("Entry Point", prompt: "Main entrance", text: $viewModel.entryPoint)
             limitedTextField("Access", prompt: "How to access", text: $viewModel.access)

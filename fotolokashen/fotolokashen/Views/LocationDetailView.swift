@@ -907,9 +907,6 @@ struct LocationDetailMetadata {
         append("Production", icon: "calendar", fields: production)
 
         var environment: [Field] = []
-        if let value = field("Environment", location.indoorOutdoor) {
-            environment.append(value)
-        }
         if let value = field("Best Time of Day", location.bestTimeOfDay) {
             environment.append(value)
         }

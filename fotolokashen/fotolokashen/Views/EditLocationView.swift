@@ -31,6 +31,8 @@ struct EditLocationView: View {
     @State private var showingSaveConfirmation = false
     @State private var showingDiscardConfirmation = false
     @State private var saveIncludedPhotoDeletions = false
+    @State private var showingProductionDatePicker = false
+    @State private var draftProductionDate = ProductionDate.today()
 
     init(
         location: Location,
@@ -314,23 +316,65 @@ struct EditLocationView: View {
     }
 
     private var productionDateSection: some View {
-        Section {
-            Toggle("Set Production Date", isOn: viewModel.editableBinding($viewModel.hasProductionDate))
-                .tint(.blue)
+        let hasDate = viewModel.editableBinding($viewModel.hasProductionDate)
+        let productionDate = viewModel.editableBinding($viewModel.productionDate)
 
-            if viewModel.hasProductionDate {
-                DatePicker(
-                    "Date",
-                    selection: viewModel.editableBinding($viewModel.productionDate),
-                    displayedComponents: [.date]
-                )
-                .datePickerStyle(.compact)
-                .accessibilityLabel("Production Date")
-                .environment(\.calendar, ProfileDate.calendar)
-                .environment(\.timeZone, ProfileDate.timeZone)
+        return Section {
+            Button {
+                draftProductionDate = viewModel.hasProductionDate
+                    ? viewModel.productionDate : ProductionDate.today()
+                showingProductionDatePicker = true
+            } label: {
+                HStack {
+                    Text("Date")
+                    Spacer()
+                    Text(viewModel.hasProductionDate ? ProfileDate.display(viewModel.productionDate) : "Set date")
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Production Date")
+            .accessibilityValue(
+                viewModel.hasProductionDate ? ProfileDate.spokenDate(viewModel.productionDate) : "Not set"
+            )
+            .accessibilityHint("Opens the date picker.")
         } header: {
             Label("Production Date", systemImage: AppIcons.calendar)
+        }
+        .sheet(isPresented: $showingProductionDatePicker) {
+            NavigationStack {
+                ScrollView {
+                    DatePicker("Production Date", selection: $draftProductionDate, displayedComponents: .date)
+                        .datePickerStyle(.graphical)
+                        .environment(\.calendar, ProfileDate.calendar)
+                        .environment(\.timeZone, ProfileDate.timeZone)
+
+                    if viewModel.hasProductionDate {
+                        Button("Clear Date", role: .destructive) {
+                            hasDate.wrappedValue = false
+                            showingProductionDatePicker = false
+                        }
+                        .disabled(!viewModel.canEdit)
+                    }
+                }
+                .padding()
+                .navigationTitle("Production Date")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showingProductionDatePicker = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") {
+                            productionDate.wrappedValue = draftProductionDate
+                            hasDate.wrappedValue = true
+                            showingProductionDatePicker = false
+                        }
+                        .disabled(!viewModel.canEdit)
+                    }
+                }
+            }
         }
     }
 
@@ -363,16 +407,6 @@ struct EditLocationView: View {
                 .accessibilityLabel("Operating hours")
                 .accessibilityHint(viewModel.accessibilityHint(for: .operatingHours))
             fieldLimitFeedback(.operatingHours)
-
-            Picker("Indoor/Outdoor", selection: viewModel.editableBinding($viewModel.indoorOutdoor)) {
-                Text("Not Set").tag("")
-                if let legacyValue = viewModel.legacyIndoorOutdoor {
-                    Text("Current: \(legacyValue)").tag(legacyValue)
-                }
-                Text("Indoor").tag("indoor")
-                Text("Outdoor").tag("outdoor")
-                Text("Both").tag("both")
-            }
 
             Toggle("Permanent Location", isOn: viewModel.editableBinding($viewModel.isPermanent))
                 .tint(.green)
