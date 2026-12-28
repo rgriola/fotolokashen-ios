@@ -350,13 +350,15 @@ struct CreateLocationView: View {
                 axis: .horizontal
             )
 
-            Toggle("Permit Required", isOn: $viewModel.permitRequired)
-
             VStack(alignment: .leading, spacing: 4) {
-                TextField("Permit Cost", text: $viewModel.permitCostText)
-                    .keyboardType(.decimalPad)
+                LabeledContent("Permit Cost") {
+                    TextField("0.00", text: $viewModel.permitCostText)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .accessibilityLabel("Permit cost")
+                }
                 if !viewModel.permitCostIsValid {
-                    Text("Enter a non-negative permit cost.")
+                    Text("Enter a permit cost from 0.00 to 99999.99 with up to 2 decimal places.")
                         .font(.caption)
                         .foregroundStyle(Color.red)
                 }

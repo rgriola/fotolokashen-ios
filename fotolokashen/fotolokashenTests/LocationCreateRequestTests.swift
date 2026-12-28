@@ -287,7 +287,7 @@ nonisolated final class LocationCreateRequestTests: XCTestCase {
         let model = CreateLocationViewModel(photoLocation: CLLocation(latitude: 1, longitude: 2))
         XCTAssertEqual(model.indoorOutdoor, "outdoor")
         XCTAssertTrue(model.permitCostIsValid)
-        XCTAssertNil(model.parsedPermitCost)
+        XCTAssertEqual(model.parsedPermitCost, 0)
 
         model.locationName = "Park"
         model.parking = String(repeating: "a", count: 198) + "😀x"

@@ -591,7 +591,7 @@ final class EditLocationWebMetadataTests: XCTestCase {
     }
 
     @MainActor
-    func testEditWebMetadataOmitsUnchangedAndEncodesClearsFalseAndZero() throws {
+    func testEditWebMetadataOmitsUnchangedAndDoesNotAlterUnavailablePermitFields() throws {
         let location = try decodeLocation("""
         {
           "id": 1, "name": "Test Spot", "type": "BROLL",
@@ -617,7 +617,6 @@ final class EditLocationWebMetadataTests: XCTestCase {
 
         vm.operatingHours = ""
         vm.contactPhone = "555-0199"
-        vm.permitRequired = false
         vm.permitCostText = "0"
         vm.restrictions = ""
         XCTAssertTrue(vm.hasChanges)
@@ -629,15 +628,15 @@ final class EditLocationWebMetadataTests: XCTestCase {
         XCTAssertTrue(changed["operatingHours"] is NSNull)
         XCTAssertNil(changed["contactPerson"], "Unchanged fields stay omitted")
         XCTAssertEqual(changed["contactPhone"] as? String, "555-0199")
-        XCTAssertEqual(changed["permitRequired"] as? Bool, false)
-        XCTAssertEqual(changed["permitCost"] as? Double, 0)
+        XCTAssertNil(changed["permitRequired"])
+        XCTAssertNil(changed["permitCost"])
         XCTAssertTrue(changed["restrictions"] is NSNull)
 
         vm.permitCostText = ""
         let clearedCost = try XCTUnwrap(
             JSONSerialization.jsonObject(with: JSONEncoder().encode(vm.makeUpdateRequest())) as? [String: Any]
         )
-        XCTAssertTrue(clearedCost["permitCost"] is NSNull)
+        XCTAssertNil(clearedCost["permitCost"])
     }
 
     @MainActor
@@ -656,6 +655,53 @@ final class EditLocationWebMetadataTests: XCTestCase {
         vm.assessmentLighting = "Do not send without confirmed access"
         XCTAssertTrue(vm.canSave)
         XCTAssertNil(vm.makeUpdateRequest().siteAssessment)
+    }
+
+    @MainActor
+    func testPermitCostBoundariesOnCreateAndEdit() {
+        let create = CreateLocationViewModel(photoLocation: CLLocation(latitude: 1, longitude: 2))
+        let edit = EditLocationViewModel(location: makeLocation())
+        create.locationName = "Park"
+        XCTAssertEqual(create.permitCostText, "0.00")
+        XCTAssertEqual(edit.permitCostText, "0.00")
+        for value in ["0", "0.00", "1.5", "12,34", "99999.99"] {
+            create.permitCostText = value
+            edit.permitCostText = value
+            XCTAssertTrue(create.permitCostIsValid, value)
+            XCTAssertTrue(edit.permitCostIsValid, value)
+        }
+        for value in ["", "-1", "1.234", "100000", "1e2", "1.", "12x", "$1"] {
+            create.permitCostText = value
+            edit.permitCostText = value
+            XCTAssertFalse(create.permitCostIsValid, value)
+            XCTAssertFalse(edit.permitCostIsValid, value)
+            XCTAssertFalse(create.canSave(photoCount: 1), value)
+        }
+        XCTAssertEqual(PermitCost.display(12.345), "12.345")
+    }
+
+    @MainActor
+    func testAuthorizedEditRequiresPermitCostAndSendsZeroForMissingCost() async throws {
+        let json = #"{"siteAssessment":null,"contactPerson":null,"contactPhone":null,"entryPoint":null,"parking":null,"access":null,"operatingHours":null}"#
+        let snapshot = try JSONDecoder().decode(SavedAssessmentSnapshot.self, from: Data(json.utf8))
+        let vm = EditLocationViewModel(
+            location: makeLocation(),
+            assessmentOperations: .init(access: { _ in .saved(snapshot) }, availability: { false })
+        )
+        await vm.loadSiteAssessmentAccess()
+        XCTAssertFalse(vm.hasChanges)
+        vm.locationName = "Changed"
+        XCTAssertTrue(vm.canSave)
+        XCTAssertEqual(vm.makeUpdateRequest().permitCost, 0)
+        XCTAssertNil(vm.makeUpdateRequest().permitRequired)
+
+        for value in ["", "-1", "1.234", "100000"] {
+            vm.permitCostText = value
+            XCTAssertFalse(vm.canSave, value)
+        }
+        vm.permitCostText = "99999.99"
+        XCTAssertTrue(vm.canSave)
+        XCTAssertEqual(vm.makeUpdateRequest().permitCost, 99999.99)
     }
 
     @MainActor
