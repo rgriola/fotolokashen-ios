@@ -460,11 +460,11 @@ final class LocationViewModelTests: XCTestCase {
     func testEditValidatesChangedTags() {
         let vm = EditLocationViewModel(location: makeLocation())
         let cases = [
-            (String(repeating: "a", count: 26), "Each tag must be 25 characters or fewer."),
-            ("one, one", "Tags must be unique."),
-            ("one, two!", "Tags may contain ASCII letters, numbers, spaces, and hyphens only."),
-            ("café", "Tags may contain ASCII letters, numbers, spaces, and hyphens only."),
-            ("one\u{0085}two", "Tags may contain ASCII letters, numbers, spaces, and hyphens only."),
+            (String(repeating: "a", count: 26), "Max 25 chars."),
+            ("one, one", "Use unique tags."),
+            ("one, two!", "Only ASCII letters, numbers, spaces, and hyphens."),
+            ("café", "Only ASCII letters, numbers, spaces, and hyphens."),
+            ("one\u{0085}two", "Only ASCII letters, numbers, spaces, and hyphens."),
             ((0...20).map { "tag\($0)" }.joined(separator: ", "), "the limit is 20")
         ]
         for (invalid, expectedFeedback) in cases {
@@ -494,6 +494,7 @@ final class LocationViewModelTests: XCTestCase {
         vm.isFavorite = true
         XCTAssertTrue(vm.canSave)
         XCTAssertTrue(vm.tagFeedbackText.contains("preserved"))
+        XCTAssertTrue(vm.tagAccessibilityHint.contains("preserved"))
         let payload = try XCTUnwrap(
             try JSONSerialization.jsonObject(with: JSONEncoder().encode(vm.makeUpdateRequest())) as? [String: Any]
         )

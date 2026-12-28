@@ -302,13 +302,13 @@ final class EditLocationViewModel {
             return "Tags contain \(tags.count) items; the limit is \(Self.tagCountLimit). Remove \(extraCount) \(unit) before saving."
         }
         if let tag = tags.first(where: { $0.utf16.count > Self.tagLengthLimit }) {
-            return "“\(tag)” is \(tag.utf16.count) characters long. Each tag must be \(Self.tagLengthLimit) characters or fewer."
+            return "“\(tag)” is \(tag.utf16.count) characters. Max \(Self.tagLengthLimit) chars."
         }
         if Set(tags).count != tags.count {
-            return "Tags must be unique."
+            return "Use unique tags."
         }
         if tags.contains(where: { !Self.hasValidTagCharacters($0) }) {
-            return "Tags may contain ASCII letters, numbers, spaces, and hyphens only."
+            return "Only ASCII letters, numbers, spaces, and hyphens."
         }
         return nil
     }
@@ -322,10 +322,10 @@ final class EditLocationViewModel {
             || tags.contains(where: { $0.utf16.count > Self.tagLengthLimit })
             || hasDuplicateTags || hasInvalidCharacters
         if isUnchanged && hasLegacyViolation {
-            return "Existing tags exceed the current limits and will be preserved while unchanged. Edited tags must be within the limits below."
+            return "Existing tags preserved. Edited tags must meet limits."
         }
         return tagValidationMessage
-            ?? "\(parsedTags.count) of \(Self.tagCountLimit) tags. Each tag can contain up to \(Self.tagLengthLimit) characters."
+            ?? "\(parsedTags.count) of \(Self.tagCountLimit) tags. Max \(Self.tagLengthLimit) chars."
     }
 
     var tagAccessibilityHint: String {

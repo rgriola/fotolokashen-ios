@@ -12,6 +12,8 @@
 
 - Investigate loading photo cache and implementing SQLite for local db device db. 
 
+- Rview this: The Address and GPS data should be editable. Originally we had made it permanent but this prevents a user from adjusting the exact address.  
+
 >>> Non UI Items <<<
 - Create a Acfull circle dev envrionment with Image Kit.
 - Use Demo accounts, photos and db. 
@@ -24,3 +26,20 @@
 >> CI/CD
 - Update CI workflow for github. 
 - Update CD workflow so only main commit/push/merge is pushed to Preview, no feature branches; maintain manual Promotion to Production.
+
+>> Web App
+- Rework the UI for the My Spots Create/Edit, Display. 
+- Each field added to the location should be a + to expand the 
+field. Display should handling data the same way to keep the UI
+Clean
+
+>> iOS App
+Create > Camera Premission > Camera Crash on session initalization. Restart of Create > Camera works fime. 
+
+
+>> iOS Privacy
+Privacy is set at share link location. Locations default to private and can be set to public in the share link - not the best way but the way it is now. 
+
+>> iOS 
+- Remove "Permit Required" Field Yes/No toggle or Drop Down Option
+- Default Vaule is 0.00
