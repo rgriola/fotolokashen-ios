@@ -71,7 +71,9 @@ struct LocationDetailMetadataTests: LocationDetailTestFixtures {
             ],
             extra: [
                 "indoorOutdoor": "indoor",
+                "productionDate": "2026-12-10",
                 "productionNotes": "Production notes",
+                "bestTimeOfDay": "Morning",
                 "entryPoint": "North door",
                 "parking": "Garage",
                 "access": "Key required",
@@ -88,15 +90,17 @@ struct LocationDetailMetadataTests: LocationDetailTestFixtures {
 
         let sections = LocationDetailMetadata(location: location, includesOwnerFields: true).sections
         #expect(sections.map(\.title) == [
-            "Location", "Production", "Environment", "Site Assessment", "Access & Facilities", "Contacts & Permits"
+            "Production", "Location", "Environment", "Site Assessment", "Access & Facilities", "Contacts & Permits"
         ])
+        #expect(sections.first?.fields.map(\.label) == ["Production Date", "Production Notes", "Tags"])
         let fields = sections.flatMap(\.fields)
         let displayedLabels = fields.map(\.label)
         #expect(displayedLabels.contains("Production Notes"))
-        #expect(displayedLabels.contains("Location Details"))
-        #expect(fields.first { $0.label == "Location Details" }?.value == "Legacy location details")
+        #expect(!displayedLabels.contains("Location Details"))
+        #expect(!fields.contains { $0.value == "Legacy location details" })
+        #expect(location.details == "Legacy location details")
         #expect(displayedLabels.contains("Tags"))
-        #expect(displayedLabels.contains("Environment"))
+        #expect(displayedLabels.contains("Best Time of Day"))
         #expect(displayedLabels.contains("Camera Department"))
         #expect(displayedLabels.contains("Contact Person"))
         #expect(displayedLabels.contains("Permit Required"))

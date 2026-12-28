@@ -32,7 +32,6 @@ final class CreateLocationViewModel {
     // MARK: - Published Form State
 
     var locationName: String = ""
-    var locationDetails: String = ""
     var locationType: String = "BROLL"
     var productionNotes: String = ""
     var tags: [String] = []
@@ -97,7 +96,6 @@ final class CreateLocationViewModel {
     ]
 
     static let nameLimit = 50
-    static let detailsLimit = 500
     static let productionNotesLimit = 2000
     static let shortFieldLimit = 200
     static let operatingHoursLimit = 500
@@ -152,7 +150,6 @@ final class CreateLocationViewModel {
     func canSave(photoCount: Int) -> Bool {
         !locationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && productionNotes.utf16.count <= Self.productionNotesLimit
-            && locationDetails.utf16.count <= Self.detailsLimit
             && textFieldsAreWithinLimits
             && permitCostIsValid
             && selectedLocation != nil
@@ -160,10 +157,9 @@ final class CreateLocationViewModel {
             && !photoUploadIncomplete
     }
 
-    /// Keep the existing name and details input caps aligned with web UTF-16 lengths.
+    /// Keep the name input cap aligned with web UTF-16 lengths.
     func enforceLimits() {
         locationName = Self.truncated(locationName, toUTF16: Self.nameLimit)
-        locationDetails = Self.truncated(locationDetails, toUTF16: Self.detailsLimit)
     }
 
     func tagInputDidChange() {
@@ -402,17 +398,6 @@ final class CreateLocationViewModel {
         )
     }
 
-    private func sanitizedDetails() -> String {
-        stripURLs(
-            locationDetails
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
-                .joined(separator: "\n")
-        )
-    }
-
     // MARK: - Save
 
     /// Save the location and upload all photos.
@@ -424,7 +409,6 @@ final class CreateLocationViewModel {
         defer { isSaving = false }
 
         let name = sanitizedName()
-        let details = sanitizedDetails()
         guard !name.isEmpty else { return }
         let notes = productionNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? nil : productionNotes
@@ -470,7 +454,6 @@ final class CreateLocationViewModel {
                 photo: firstPhoto.originalImage,
                 photoLocation: photoLocation,
                 photoExif: firstPhoto.exifMetadata,
-                details: details.isEmpty ? nil : details,
                 productionDate: hasProductionDate ? productionDate : nil,
                 productionNotes: notes,
                 tags: tags.isEmpty ? nil : tags,

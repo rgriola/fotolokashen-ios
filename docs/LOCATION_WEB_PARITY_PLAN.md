@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 28, 2026, 1:08 PM EST
+**Last updated:** December 28, 2026, 2:34 PM EST
 **Status:** Phases 1–6 have implementation and focused simulator test coverage. Phase 1 contracts and request/response clearing behavior are implemented. Phase 2 photo-first creation and web field payload support are implemented. Phase 3 editing, Phase 4 photo management, Phase 5 owner/public/follower detail projections, and Phase 6 sharing are implemented. Live backend mutations, physical-device, web/iOS round-trip, privacy/revocation/expiry, accessibility and manual acceptance remain under Phase 7 verification. Friend-only contact/detail fields remain unsupported until a server contract exists.
 
 ## Goal and scope
@@ -10,10 +10,16 @@ using the web's field order, grouping and labels with native iOS controls. The
 web app is the source of truth. Keep photo-first creation; photo-optional map
 creation is deferred to a later release.
 
-Retire personal rating and location caption from the iOS UI, without deleting
-existing stored data. Photo captions remain in scope. Retain other iOS features
+Retire favorites, personal rating and location caption from the iOS location
+UI, without deleting existing stored data. Location edits do not send changes
+to the favorite value. Photo captions remain in scope. Retain other iOS features
 unless they conflict with the web workflow. Existing demo builds do not need
 backward-compatibility work, but the updated app must support current APIs.
+The legacy `details` field is not editable in iOS create/edit and is hidden
+on the owner location detail screen; existing values are preserved. The
+separate public share screen and API remain unchanged.
+Only admins can change permanent status. The iOS editor hides the control
+when admin status is missing or false; the shared API enforces the privilege.
 
 ## Field inventory
 
@@ -294,8 +300,8 @@ cross-platform round trips are verified once UI and integration phases are ready
 
 ## Phase 5: Location detail
 
-- [x] Present available authorized owner fields in native sections; restore
-      legacy `details` as **Location Details** and retain gallery and map
+- [x] Present available authorized owner fields in native sections; hide
+      legacy `details` and retain gallery and map
       navigation. Owner detail uses the current owner-authorized detail
       projection.
 - [x] Preserve public/follower detail sources and saver user ID. Social
