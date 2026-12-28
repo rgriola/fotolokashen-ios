@@ -11,8 +11,7 @@ struct EditorPhotoAdditionsView: View {
     @State private var notice: String?
     @State private var cameraCleanupNotice: String?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @AccessibilityFocusState private var libraryButtonFocused: Bool
-    @AccessibilityFocusState private var cameraButtonFocused: Bool
+    @AccessibilityFocusState private var addPhotosFocused: Bool
 
     private var pendingCount: Int {
         viewModel.photoAdditions.filter {
@@ -81,10 +80,21 @@ struct EditorPhotoAdditionsView: View {
     }
 
     private var photoSourceControls: some View {
-        Group {
-            libraryPickerControl
-            cameraPickerControl
+        Menu {
+            Button("Choose from Library") {
+                dlog("EditLocation", "Choose library photos tapped")
+                Task { await prepareSelection(camera: false) }
+            }
+            Button("Take Photos") {
+                dlog("EditLocation", "Take photos tapped")
+                Task { await prepareSelection(camera: true) }
+            }
+        } label: {
+            Label("Add Photos", systemImage: "plus")
         }
+        .frame(minWidth: 44, minHeight: 44)
+        .accessibilityFocused($addPhotosFocused)
+        .accessibilityHint("Choose photos from your library or take photos.")
         .task {
             await viewModel.refreshPhotoAdditions()
         }
@@ -103,36 +113,16 @@ struct EditorPhotoAdditionsView: View {
                 UIAccessibility.post(notification: .announcement, argument: newValue)
             }
         }
-    }
-
-    private var libraryPickerControl: some View {
-        Button("Choose from Library") {
-            dlog("EditLocation", "Choose library photos tapped")
-            Task { await prepareSelection(camera: false) }
-        }
-        .frame(minWidth: 44, minHeight: 44)
-        .accessibilityFocused($libraryButtonFocused)
-        .accessibilityHint("Opens the photo library to add photos.")
         .sheet(isPresented: $showLibrary, onDismiss: {
-            libraryButtonFocused = true
+            addPhotosFocused = true
         }) {
             PhotoPickerView(selectionLimit: selectionLimit) { photos in
                 stage(photos)
                 showLibrary = false
             }
         }
-    }
-
-    private var cameraPickerControl: some View {
-        Button("Take Photos") {
-            dlog("EditLocation", "Take photos tapped")
-            Task { await prepareSelection(camera: true) }
-        }
-        .frame(minWidth: 44, minHeight: 44)
-        .accessibilityFocused($cameraButtonFocused)
-        .accessibilityHint("Opens the camera to take photos.")
         .fullScreenCover(isPresented: $showCamera, onDismiss: {
-            cameraButtonFocused = true
+            addPhotosFocused = true
         }) {
             CameraView(photoSelectionLimit: selectionLimit) { captures in
                 let photos = captures.compactMap { $0.toPipelinePhoto() }

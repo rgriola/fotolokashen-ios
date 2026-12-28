@@ -234,10 +234,10 @@ struct EditLocationView: View {
 
     private var basicInfoSection: some View {
         Section {
-            TextField("Location Name", text: viewModel.editableBinding($viewModel.locationName))
+            TextField("Title", text: viewModel.editableBinding($viewModel.locationName))
                 .textInputAutocapitalization(.words)
                 .fontWeight(.bold)
-                .accessibilityLabel("Location name")
+                .accessibilityLabel("Title")
                 .accessibilityHint(viewModel.accessibilityHint(for: .name))
             fieldLimitFeedback(.name)
 
@@ -251,11 +251,11 @@ struct EditLocationView: View {
                     .tag(type)
                 }
             }
-
+            // Favorite is deprecated. 
             Toggle("Favorite", isOn: viewModel.editableBinding($viewModel.isFavorite))
                 .tint(.yellow)
         } header: {
-            Label("Basic Info", systemImage: AppIcons.info)
+            Label("Location", systemImage: AppIcons.info)
         }
     }
 
@@ -415,33 +415,6 @@ struct EditLocationView: View {
         }
     }
 
-    // this is being replaced by Site Assesment
-    // location.notes does not exsist on the db, 
-    // location.details is being retired and replaced by the sits assesment table
-    // Retiring notes section. Leave code for now. Dec 24, 2026
-
-    /*
-    private var notesSection: some View {
-        Section {
-            TextField("Details", text: viewModel.editableBinding($viewModel.details), axis: .vertical)
-                .lineLimit(2...5)
-                .accessibilityLabel("Details")
-                .accessibilityHint(viewModel.accessibilityHint(for: .details))
-            fieldLimitFeedback(.details)
-        
-
-            TextField("Retired Notes (not saved)", text: .constant(location.notes ?? ""), axis: .vertical)
-                .lineLimit(2...5)
-                .disabled(true)
-                .accessibilityLabel("Retired Notes (not saved)")
-                .accessibilityHint("This legacy notes field is not written by the current PATCH contract.")
-
-        } header: {
-            Label("", systemImage: AppIcons.noteText)
-        }
-    }
-    */
-
     private var tagsSection: some View {
         Section {
             TextField("Tags (comma-separated)", text: viewModel.editableBinding($viewModel.tagsText))
@@ -449,11 +422,7 @@ struct EditLocationView: View {
                 .accessibilityLabel("Tags, comma-separated")
                 .accessibilityHint(viewModel.tagAccessibilityHint)
 
-            Text(viewModel.tagFeedbackText)
-                .font(.footnote)
-                .fixedSize(horizontal: false, vertical: true)
-                .foregroundStyle(viewModel.tagValidationMessage == nil ? Color.secondary : Color.destructive)
-                .accessibilityHidden(viewModel.tagValidationMessage == nil)
+            
 
             if !viewModel.parsedTags.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -472,7 +441,15 @@ struct EditLocationView: View {
                 }
             }
         } header: {
-            Label("Tags", systemImage: AppIcons.tag)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label("Tags", systemImage: AppIcons.tag)
+                    .layoutPriority(1)
+                Text(viewModel.tagFeedbackText)
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(viewModel.tagValidationMessage == nil ? Color.secondary : Color.destructive)
+                    .accessibilityHidden(viewModel.tagValidationMessage == nil)
+            }
         }
     }
     private var photosSection: some View {
@@ -481,12 +458,15 @@ struct EditLocationView: View {
 
     private var locationInfoSection: some View {
         Section {
-            DetailRow(label: "Address", value: location.address ?? "N/A")
-            DetailRow(label: "Latitude", value: String(format: "%.6f", location.latitude))
-            DetailRow(label: "Longitude", value: String(format: "%.6f", location.longitude))
-            DetailRow(label: "Place ID", value: location.placeId ?? "N/A")
+            DetailRow(label: "Address", value: location.address ?? "no address")
+            DetailRow(
+                    label: "GPS",
+                    value: String(format: "%.3f, %.3f", location.latitude, location.longitude)
+                    )
+    
+            DetailRow(label: "Place ID", value: location.placeId ?? "no place id")
         } header: {
-            Label("Location Info (Read-Only)", systemImage: AppIcons.mappinAndEllipse)
+            Label("Location Info", systemImage: AppIcons.mappinAndEllipse)
         }
     }
 }
@@ -537,7 +517,7 @@ private struct EditLocationPhotosSection: View {
                     viewModel.discardPhotoMetadataEdits()
                 }
             } message: {
-                Text("Photo deletions and other location edits will not be discarded.")
+                Text("Photo and Other Info Edits Not Deleted.")
             }
     }
 
@@ -550,13 +530,19 @@ private struct EditLocationPhotosSection: View {
                     Spacer()
                 }
             } else if viewModel.photos.isEmpty {
-                Text("No photos")
+                Text("No Photos")
                     .foregroundStyle(Color.secondary)
             } else {
                 ForEach(Array(viewModel.photos.enumerated()), id: \.element.id) { index, photo in
                     photoRow(photo, number: index + 1)
                 }
             }
+
+
+            /* I don't think we need this section. If the user makes changes to the photos then 
+            // the info is saved or not. this section shows all these statements that make no sense. 
+            // 
+            */
             if !viewModel.isLoadingPhotos {
                 if !viewModel.canEditPhotoMetadata {
                     Text("Photo captions and primary selection are unavailable until a complete photo list is loaded. Refresh Photos to try again.")
@@ -572,8 +558,9 @@ private struct EditLocationPhotosSection: View {
                 }
                 .frame(minWidth: 44, minHeight: 44)
                 .disabled(!viewModel.canEdit || !viewModel.canEditPhotoMetadata)
-                .accessibilityHint("Discards staged caption and primary photo changes, but keeps other edits.")
+                .accessibilityHint("Discards staged caption and primary photo changes, but keeps other edits.")            
             }
+
             if !viewModel.photosToDelete.isEmpty {
                 HStack {
                     Image(systemName: AppIcons.warning)
@@ -584,7 +571,7 @@ private struct EditLocationPhotosSection: View {
                         .foregroundStyle(Color.warning)
                 }
 
-                Button("Undo All Photo Deletions") {
+                Button("Revert Deleted Photos" ) {
                     guard viewModel.canEdit else { return }
                     viewModel.undoAllPhotoDeletions()
                     UIAccessibility.post(
@@ -611,6 +598,10 @@ private struct EditLocationPhotosSection: View {
             )
         }
     }
+
+
+
+
 
     @ViewBuilder
     private func photoRow(_ photo: DetailPhoto, number: Int) -> some View {
