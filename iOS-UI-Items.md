@@ -40,13 +40,9 @@ Create > Camera Premission > Camera Crash on session initalization. Restart of C
 >> iOS Privacy
 Privacy is set at share link location. Locations default to private and can be set to public in the share link - not the best way but the way it is now. 
 
->> iOS 
 
-For Permit Section Create and Edit:
-- Remove "Permit Required" Field Yes/No toggle or Drop Down Option in Web/Mobile and iOS
-- Remove Any switch or button controlling Permit Cost field value; user is entering this manually. 
-- Permit Cost field value only accepts numbers [0-9] to 2 decimal places. Set Default/Minimum value to 0.00 [No Negative Numbers], Max Value 99999.99; There must be a numerical value to save.
-- Do not add currency symbol;
+in iOS Do a final review of the work we did to make sure create and edit location share the same fields; Edit location should be the guide, if there is a conflict plase ask me.  The edit location privacy setting and photos section is still to be changed, I want to validate this work first.  Also remove dead code. 
+
 
 >> 
 swiftlint lint --no-cache

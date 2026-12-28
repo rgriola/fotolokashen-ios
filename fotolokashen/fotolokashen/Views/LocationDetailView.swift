@@ -380,7 +380,6 @@ extension LocationDetailView {
             // Edit location sheet (owner mode)
             EditLocationView(
                 location: currentLocation,
-                canManagePermanent: { authService.isAuthenticated && authService.currentUser?.isAdmin == true },
                 onLocationUpdated: { updated in
                     let generation = viewModel.recordEdited(updated)
                     Task { await viewModel.reloadEdited(generation) }

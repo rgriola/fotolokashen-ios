@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 28, 2026, 2:34 PM EST
+**Last updated:** December 28, 2026, 5:29 PM EST
 **Status:** Phases 1–6 have implementation and focused simulator test coverage. Phase 1 contracts and request/response clearing behavior are implemented. Phase 2 photo-first creation and web field payload support are implemented. Phase 3 editing, Phase 4 photo management, Phase 5 owner/public/follower detail projections, and Phase 6 sharing are implemented. Live backend mutations, physical-device, web/iOS round-trip, privacy/revocation/expiry, accessibility and manual acceptance remain under Phase 7 verification. Friend-only contact/detail fields remain unsupported until a server contract exists.
 
 ## Goal and scope
@@ -18,8 +18,10 @@ backward-compatibility work, but the updated app must support current APIs.
 The legacy `details` field is not editable in iOS create/edit and is hidden
 on the owner location detail screen; existing values are preserved. The
 separate public share screen and API remain unchanged.
-Only admins can change permanent status. The iOS editor hides the control
-when admin status is missing or false; the shared API enforces the privilege.
+Permanent status is not editable in the iOS create or edit forms; existing
+values are preserved. The shared API continues to enforce admin-only changes.
+The iOS forms do not expose an environment selector; create leaves the value
+unset and edit preserves existing values.
 
 ## Field inventory
 
@@ -27,7 +29,7 @@ when admin status is missing or false; the shared API enforces the privilege.
 | --- | --- | --- |
 | Identity | Name, type; address and coordinates selected through photo location or manual correction | Name, type, address, coordinates, map navigation |
 | Production | Production date, production notes, tags | Production date, notes, tags |
-| Environment and access | Indoor/outdoor/both, entry point, parking, access, operating hours | Same when available |
+| Access | Entry point, parking, access, operating hours; environment is not editable | Same when available |
 | Contacts and permits | Contact person, phone, permit cost, restrictions | Same when permitted; permit required remains a detail-only legacy field |
 | Site assessment | Lighting, power, facilities, camera department, lodging, when available | Same when available and authorized |
 | Photos | Add, caption, choose primary; edit also stages deletion | Gallery, captions and available photo information |
@@ -52,7 +54,7 @@ The iOS notes describe current implementation, not completed parity.
 | Production date | Optional / optional | If set | Calendar day `YYYY-MM-DD`; clear with null. iOS already models calendar dates. |
 | Production notes | Optional / optional | If set | Max 2,000; empty text or null clears. iOS create and edit collect it. |
 | Tags | Optional / optional | If present | Max 20, each 1–25 UTF-16 units; web control rejects exact duplicates and permits ASCII letters, numbers, whitespace and hyphens. `[]` clears. iOS create and edit match these rules. |
-| Environment | Optional / optional | If set | `indoor`, `outdoor`, `both` or null; iOS create and edit support it. The editor preserves an unchanged unsupported legacy value. |
+| Environment | Optional / optional | If set | `indoor`, `outdoor`, `both` or null; iOS create omits it and edit preserves existing values without exposing a control. |
 | Contact person | Optional / optional | If authorized | Max 100; empty text or null clears. iOS create and edit collect it. |
 | Contact phone | Optional / optional | If authorized; callable on web | Text, max 50; empty text or null clears. iOS create and edit collect it. |
 | Permit required | Not exposed / not exposed | Yes/no when present | Existing Boolean values are preserved. |
@@ -72,6 +74,18 @@ The iOS notes describe current implementation, not completed parity.
 | Creator, dates and IDs | Not editable fields | Saved-by, created, modified, saved, location ID and place ID where returned | Owner models retain separate created, modified and per-save dates; detail UI and other response paths still need review. Avoid confusing location and save identifiers. |
 | Photos | Add on create; add, caption, choose primary and stage deletion on edit | Gallery, captions, metadata, primary indicator | Max 25. Web edit caption control allows 100 characters; iOS edit currently only stages deletion. API response metadata differs by read path. |
 | Visibility | Managed through sharing rather than shared web form | Badge when known | `public`, `private`, `following`; policy and version determine audience and concurrency. iOS supports edit but needs current policy confirmation. |
+
+Create and edit present the same metadata fields in the same section order,
+subject to edit authorization and site-assessment availability. Create
+retains its add/remove tag controls and blocks saving while unadded tag text is
+present. Both title fields preserve changed over-limit input and block saving
+until it is shortened; unchanged legacy values remain preserved. Photo and
+visibility UI remain separate pending review.
+Both forms use the same graphical production-date picker with confirmation
+and clearing controls.
+Address and GPS editing is deferred: create selects a location, while edit
+shows it read-only. Coordinate changes require a shared web API contract and
+would affect everyone who saved that location.
 
 On PATCH, omit unchanged fields; empty text clears nullable text; an empty tags
 array clears tags; null clears permit cost; boolean `false` and numeric zero

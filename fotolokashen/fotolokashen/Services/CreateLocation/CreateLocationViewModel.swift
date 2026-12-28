@@ -36,7 +36,6 @@ final class CreateLocationViewModel {
     var productionNotes: String = ""
     var tags: [String] = []
     var tagInput: String = ""
-    var indoorOutdoor: String = "outdoor"
     var parking: String = ""
     var entryPoint: String = ""
     var access: String = ""
@@ -79,21 +78,6 @@ final class CreateLocationViewModel {
     private(set) var photoUploadIncomplete = false
 
     // MARK: - Static / Constant
-
-    /// Location types presented in the picker (matching web app, excluding admin-only types).
-    static let locationTypes: [String] = [
-        "BROLL",
-        "STORY",
-        "INTERVIEW",
-        "LIVE ANCHOR",
-        "REPORTER LIVE",
-        "STAKEOUT",
-        "DRONE",
-        "SCENE",
-        "EVENT",
-        "BATHROOM",
-        "OTHER"
-    ]
 
     static let nameLimit = 50
     static let productionNotesLimit = 2000
@@ -148,7 +132,8 @@ final class CreateLocationViewModel {
 
     /// True when the form has the minimum required fields and at least one photo.
     func canSave(photoCount: Int) -> Bool {
-        !locationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        nameValidationMessage == nil
+            && !hasPendingTagInput
             && productionNotes.utf16.count <= Self.productionNotesLimit
             && textFieldsAreWithinLimits
             && permitCostIsValid
@@ -157,9 +142,18 @@ final class CreateLocationViewModel {
             && !photoUploadIncomplete
     }
 
-    /// Keep the name input cap aligned with web UTF-16 lengths.
-    func enforceLimits() {
-        locationName = Self.truncated(locationName, toUTF16: Self.nameLimit)
+    var nameValidationMessage: String? {
+        if locationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Location name is required."
+        }
+        let excess = locationName.utf16.count - Self.nameLimit
+        guard excess > 0 else { return nil }
+        let unit = excess == 1 ? "character" : "characters"
+        return "\(Self.nameLimit)-character limit. (\(excess) \(unit) over)."
+    }
+
+    var hasPendingTagInput: Bool {
+        !tagInput.trimmingCharacters(in: Self.tagWhitespace).isEmpty
     }
 
     func tagInputDidChange() {
@@ -255,18 +249,6 @@ final class CreateLocationViewModel {
             assessment.camera, assessment.lodging, assessment.parking,
             assessment.access, assessment.entryPoint, assessment.operatingHours
         ].contains(where: { $0 != nil }) ? assessment : nil
-    }
-
-    private static func truncated(_ text: String, toUTF16 limit: Int) -> String {
-        var result = String.UnicodeScalarView()
-        var count = 0
-        for scalar in text.unicodeScalars {
-            let scalarLength = scalar.value > 0xFFFF ? 2 : 1
-            guard count + scalarLength <= limit else { break }
-            result.append(scalar)
-            count += scalarLength
-        }
-        return String(result)
     }
 
     private static func hasValidTagCharacters(_ tag: String) -> Bool {
@@ -457,7 +439,6 @@ final class CreateLocationViewModel {
                 productionDate: hasProductionDate ? productionDate : nil,
                 productionNotes: notes,
                 tags: tags.isEmpty ? nil : tags,
-                indoorOutdoor: indoorOutdoor,
                 parking: parking,
                 entryPoint: entryPoint,
                 access: access,

@@ -81,7 +81,7 @@ nonisolated final class LocationCreateRequestTests: XCTestCase {
         ] {
             XCTAssertNil(omitted[field], field)
         }
-        XCTAssertEqual(omitted["indoorOutdoor"] as? String, "outdoor")
+        XCTAssertNil(omitted["indoorOutdoor"])
 
         request.isFavorite = false
         request.isPermanent = false
@@ -271,7 +271,7 @@ nonisolated final class LocationCreateRequestTests: XCTestCase {
         )
 
         let payload = try encodedPayload(request)
-        XCTAssertEqual(payload["indoorOutdoor"] as? String, "outdoor")
+        XCTAssertNil(payload["indoorOutdoor"])
         XCTAssertEqual(payload["permitRequired"] as? Bool, false)
         XCTAssertEqual(payload["permitCost"] as? Double, 0)
         for field in [
@@ -285,7 +285,6 @@ nonisolated final class LocationCreateRequestTests: XCTestCase {
     @MainActor
     func testCreateFormValidatesUTF16LimitsAndWebTagRulesWithoutDiscardingInput() {
         let model = CreateLocationViewModel(photoLocation: CLLocation(latitude: 1, longitude: 2))
-        XCTAssertEqual(model.indoorOutdoor, "outdoor")
         XCTAssertTrue(model.permitCostIsValid)
         XCTAssertEqual(model.parsedPermitCost, 0)
 
@@ -293,21 +292,22 @@ nonisolated final class LocationCreateRequestTests: XCTestCase {
         model.parking = String(repeating: "a", count: 198) + "😀x"
         model.contactPerson = String(repeating: "a", count: 99) + "😀"
         model.tagInput = "  scout-team  "
-        model.enforceLimits()
         XCTAssertEqual(model.parking.utf16.count, CreateLocationViewModel.shortFieldLimit + 1)
         XCTAssertEqual(model.contactPerson.utf16.count, CreateLocationViewModel.contactPersonLimit + 1)
         XCTAssertFalse(model.canSave(photoCount: 1))
 
         model.parking = String(repeating: "a", count: 198) + "😀"
         model.contactPerson = String(repeating: "a", count: 98) + "😀"
-        XCTAssertTrue(model.canSave(photoCount: 1))
+        XCTAssertFalse(model.canSave(photoCount: 1), "Pending tag input must not be silently discarded")
 
         model.addTag()
         XCTAssertEqual(model.tags, ["scout-team"])
+        XCTAssertTrue(model.canSave(photoCount: 1))
         model.tagInput = "scout-team"
         model.addTag()
         XCTAssertEqual(model.tagError, "Tags must be unique.")
         XCTAssertEqual(model.tags, ["scout-team"])
+        XCTAssertFalse(model.canSave(photoCount: 1))
 
         model.tagInput = "invalid!"
         model.addTag()
