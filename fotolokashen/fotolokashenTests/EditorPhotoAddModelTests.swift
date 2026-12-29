@@ -315,6 +315,23 @@ final class EditorPhotoAddModelTests: XCTestCase {
         XCTAssertEqual(edit.photos.map(\.id), [78])
     }
 
+    func testFailedRefreshKeepsPrimarySelectionSaveable() async throws {
+        let service = FakeEditorPhotoOperations()
+        let fixture = try PhotoSaveFixture()
+        fixture.photoResponse = try fixture.makePhotoResponse(primaryIDs: [9])
+        let edit = fixture.makeEditor(photoAdditionOperations: service.operations)
+        await edit.loadPhotos()
+        edit.selectPrimaryPhoto(id: 10)
+        XCTAssertTrue(edit.canSave)
+
+        service.fetchReplies.append(.failure(CancellationError()))
+        await edit.refreshPhotoAdditions()
+
+        XCTAssertNotNil(edit.photoAdditionError)
+        XCTAssertTrue(edit.canEditPhotoMetadata)
+        XCTAssertTrue(edit.canSave)
+    }
+
     private func decode<T: Decodable>(_ json: String) throws -> T {
         try JSONDecoder().decode(T.self, from: Data(json.utf8))
     }

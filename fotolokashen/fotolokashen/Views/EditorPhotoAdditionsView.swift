@@ -99,9 +99,6 @@ struct EditorPhotoAdditionsView: View {
         .disabled(remaining == 0 || !viewModel.canEdit)
         .accessibilityFocused($addPhotosFocused)
         .accessibilityHint("Choose photos from your library or take photos.")
-        .task {
-            await viewModel.refreshPhotoAdditions()
-        }
         .onChange(of: notice) { _, newValue in
             if let newValue {
                 UIAccessibility.post(notification: .announcement, argument: newValue)
