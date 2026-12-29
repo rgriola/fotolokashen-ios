@@ -348,8 +348,8 @@ extension LocationDetailView {
                                 .accessibilityHidden(true)
                                 .frame(minWidth: 44, minHeight: 44)
                         }
-                        .accessibilityLabel("Manage share links")
-                        .accessibilityHint("Create, share, or revoke links for this location.")
+                        .accessibilityLabel("Manage audience and share links")
+                        .accessibilityHint("Change your saved-location audience or manage share links.")
                         .accessibilityFocused($isShareTriggerFocused)
 
                         // Edit button
@@ -364,7 +364,7 @@ extension LocationDetailView {
                         .accessibilityHint(
                             viewModel.isLoadingDetails
                                 ? Text("Wait for location details to finish loading.")
-                                : Text("Change location details and visibility.")
+                                : Text("Change location details.")
                         )
                         .accessibilityFocused($isEditTriggerFocused)
                     }
@@ -383,9 +383,6 @@ extension LocationDetailView {
                 onLocationUpdated: { updated in
                     let generation = viewModel.recordEdited(updated)
                     Task { await viewModel.reloadEdited(generation) }
-                },
-                onVisibilityUnconfirmed: { updated in
-                    viewModel.markVisibilityUnconfirmed(updated: updated)
                 },
                 onSavePartiallyCompleted: { confirmed in
                     let generation: UInt64
@@ -425,7 +422,14 @@ extension LocationDetailView {
             onDismiss: { isShareTriggerFocused = true }
         ) {
             if !isReadOnly {
-                LocationShareManagementView(location: currentLocation)
+                LocationShareManagementView(location: currentLocation) { updated in
+                    if let updated {
+                        let generation = viewModel.recordEdited(updated)
+                        Task { await viewModel.reloadEdited(generation) }
+                    } else {
+                        viewModel.markVisibilityUnconfirmed(updated: nil)
+                    }
+                }
             }
         }
         // ---------------------------------------------------------------------

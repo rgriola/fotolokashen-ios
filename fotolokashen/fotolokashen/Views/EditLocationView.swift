@@ -1,22 +1,12 @@
 import Kingfisher
 import SwiftUI
 import UIKit
-
-
-/// New Location Creation is default is Private;
-/// Default iOS location creation to private. 
-/// Remove Location Visibility entirely. 
-/// 
-/// 
-
-
 /// Edit view for an existing location with all editable fields.
 ///
 /// Phase 2a-3: form state, photo loading, and save pipeline live in
 /// `EditLocationViewModel`. This view is now a thin Form layout.
 struct EditLocationView: View {
     var onLocationUpdated: ((Location) -> Void)?
-    var onVisibilityUnconfirmed: ((Location?) -> Void)?
     var onSavePartiallyCompleted: ((Location?) -> Void)?
     var onPhotoAdditionsChanged: (() -> Void)?
 
@@ -25,7 +15,6 @@ struct EditLocationView: View {
 
     // UI-only sheet/alert state
     @State private var showingSuccess = false
-    @State private var showingVisibilityNotConfirmed = false
     @State private var showingPartialSave = false
     @State private var showingSaveError = false
     @State private var showingSaveConfirmation = false
@@ -36,12 +25,10 @@ struct EditLocationView: View {
     init(
         location: Location,
         onLocationUpdated: ((Location) -> Void)? = nil,
-        onVisibilityUnconfirmed: ((Location?) -> Void)? = nil,
         onSavePartiallyCompleted: ((Location?) -> Void)? = nil,
         onPhotoAdditionsChanged: (() -> Void)? = nil
     ) {
         self.onLocationUpdated = onLocationUpdated
-        self.onVisibilityUnconfirmed = onVisibilityUnconfirmed
         self.onSavePartiallyCompleted = onSavePartiallyCompleted
         self.onPhotoAdditionsChanged = onPhotoAdditionsChanged
         _viewModel = State(initialValue: EditLocationViewModel(location: location))
@@ -121,7 +108,6 @@ struct EditLocationView: View {
                     EmptyView()
                 }
 
-                visibilitySection
                 locationInfoSection
             }
             .disabled(!viewModel.canEdit)
@@ -178,33 +164,16 @@ struct EditLocationView: View {
                 }
                 Text(partialSaveAlertMessage)
             }
-            .alert("Visibility Not Confirmed", isPresented: $showingVisibilityNotConfirmed) {
-                Button("Close Editor", role: .cancel) { dismiss() }
-            } message: {
-                if saveIncludedPhotoDeletions {
-                    Text("The requested audience was not confirmed. Staged photo removals were not applied. This editor cannot safely retry the stale selection. Close this editor, refresh your location list, then reopen the location and choose the audience again.")
-                } else {
-                    Text("The requested audience was not confirmed. This editor cannot safely retry the stale selection. Close this editor, refresh your location list, then reopen the location and choose the audience again.")
-                }
-            }
             .alert("Save Not Confirmed", isPresented: $showingSaveError) {
-                if viewModel.requiresFreshVisibilitySelection {
-                    Button("Close Editor", role: .cancel) { dismiss() }
-                } else {
-                    Button("OK", role: .cancel) {}
-                }
+                Button("OK", role: .cancel) {}
             } message: {
                 if let error = viewModel.errorMessage {
                     Text(error)
                 }
-                if viewModel.requiresFreshVisibilitySelection && saveIncludedPhotoDeletions {
-                    Text("The metadata save outcome and visibility change were not confirmed. Staged photo removals were not applied. Do not retry this draft. Close this editor, refresh your location list, then reopen the location and choose the audience again.")
-                } else if viewModel.requiresFreshVisibilitySelection {
-                    Text("The visibility change was not confirmed. Do not retry this draft. Close this editor, refresh your location list, then reopen the location and choose the audience again.")
-                } else if saveIncludedPhotoDeletions {
-                    Text("The metadata save outcome is unconfirmed. Staged photo removals were not applied. If you requested a visibility change, the audience is not confirmed. Close this editor, refresh your location list, then reopen the location before retrying.")
+                if saveIncludedPhotoDeletions {
+                    Text("The metadata save outcome is unconfirmed. Staged photo removals were not applied. Close this editor, refresh your location list, then reopen the location before retrying.")
                 } else {
-                    Text("Your changes may or may not have been saved. If you requested a visibility change, the audience is not confirmed. Close this editor, refresh your location list, then reopen the location before retrying.")
+                    Text("Your changes may or may not have been saved. Close this editor, refresh your location list, then reopen the location before retrying.")
                 }
             }
             .confirmationDialog("Save changes?", isPresented: $showingSaveConfirmation, titleVisibility: .visible) {
@@ -244,9 +213,8 @@ struct EditLocationView: View {
         }
         .task {
             async let photos: Void = viewModel.loadPhotos()
-            async let policy: Void = viewModel.loadVisibilityPolicy()
             async let assessment: Void = viewModel.loadSiteAssessmentAccess()
-            _ = await (photos, policy, assessment)
+            _ = await (photos, assessment)
         }
     }
 
@@ -278,62 +246,6 @@ struct EditLocationView: View {
         } header: {
             Label("Location", systemImage: AppIcons.info)
         }
-    }
-
-    private var visibilitySection: some View {
-        Section {
-            Picker("Visibility", selection: viewModel.editableBinding($viewModel.visibility)) {
-                if viewModel.visibility == nil {
-                    visibilityOption(nil)
-                        .tag(nil as LocationVisibility?)
-                        .disabled(true)
-                }
-                visibilityOption(.public).tag(Optional.some(LocationVisibility.public))
-                visibilityOption(.private).tag(Optional.some(LocationVisibility.private))
-                visibilityOption(.following).tag(Optional.some(LocationVisibility.following))
-            }
-            .pickerStyle(.inline)
-            .disabled(viewModel.visibilityPolicy == nil)
-            .accessibilityHint("Choose the visibility for this location.")
-        } header: {
-            Label("Visibility", systemImage: AppIcons.eye)
-        } footer: {
-            if viewModel.visibilityPolicy == nil {
-                Text("Refresh the location before changing its visibility.")
-            }
-        }
-    }
-
-    private func visibilityOption(_ visibility: LocationVisibility?) -> some View {
-        let presentation = LocationVisibilityPresentation(visibility: visibility, isOwner: true)
-        let isFollowing = visibility?.isConfirmed == true && visibility?.value == .following
-        let audienceTitle = isFollowing
-            ? viewModel.visibilityPolicy?.followingAudienceTitle ?? "Audience unavailable"
-            : presentation.title
-        let rawAudienceDescription = isFollowing
-            ? viewModel.visibilityPolicy?.followingAudienceDescription
-                ?? "The saved-location audience could not be confirmed"
-            : presentation.audienceDescription
-        let audienceDescription = visibility?.isConfirmed == true
-            ? "If confirmed, this would apply: \(rawAudienceDescription)"
-            : rawAudienceDescription
-
-        return Label {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(audienceTitle)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(audienceDescription)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        } icon: {
-            Image(systemName: presentation.systemImage)
-        }
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("\(audienceTitle). \(audienceDescription)."))
-        .accessibilityAddTraits(viewModel.visibility == visibility ? .isSelected : [])
     }
 
     private var productionDateSection: some View {
@@ -707,17 +619,9 @@ private extension EditLocationView {
                 }
                 showingPartialSave = true
             } else if let updated {
-                if viewModel.visibilityNeedsConfirmation {
-                    onVisibilityUnconfirmed?(updated)
-                    showingVisibilityNotConfirmed = true
-                } else {
-                    onLocationUpdated?(updated)
-                    showingSuccess = true
-                }
+                onLocationUpdated?(updated)
+                showingSuccess = true
             } else {
-                if preparedSave.request.visibility != nil {
-                    onVisibilityUnconfirmed?(nil)
-                }
                 showingSaveError = true
             }
         }

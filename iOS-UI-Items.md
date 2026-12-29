@@ -34,11 +34,14 @@ field. Display should handling data the same way to keep the UI
 Clean
 
 >> iOS App
-Create > Camera Premission > Camera Crash on session initalization. Restart of Create > Camera works fime. 
+Create > Camera Premission > Camera Crash on session initalization. Restart of Create > Camera works fime.
 
 
->> iOS Privacy
-Privacy is set at share link location. Locations default to private and can be set to public in the share link - not the best way but the way it is now. 
+>> iOS 
+Privacy setting in Edit Location needs to be moved to the share link UI. This is how the Web App handles Privacy Setting; and the default is Private for all settings. Use the Web App privacy settings as a guide.  Review no code yet. 
+
+
+On save Locations default to private 
 
 
 in iOS Do a final review of the work we did to make sure create and edit location share the same fields; Edit location should be the guide, if there is a conflict plase ask me.  The edit location privacy setting and photos section is still to be changed, I want to validate this work first.  Also remove dead code. 

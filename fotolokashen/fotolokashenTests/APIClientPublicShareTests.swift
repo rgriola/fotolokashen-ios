@@ -454,4 +454,38 @@ extension APIClientTests {
             XCTAssertThrowsError(try ShareLinkURLValidator.validate(value))
         }
     }
+
+    #if DEBUG
+    func testLocalShareURLUsesConfiguredDebugBackend() throws {
+        let backend = try XCTUnwrap(URL(string: "http://scouting-mac.local:3000"))
+        XCTAssertEqual(
+            try ShareLinkURLValidator.validate(
+                "http://localhost:3000/s/abc_123", localBackendURL: backend
+            ).absoluteString,
+            "http://scouting-mac.local:3000/s/abc_123"
+        )
+        XCTAssertEqual(
+            try ShareLinkURLValidator.validate(
+                "http://scouting-mac.local:3000/s/abc_123", localBackendURL: backend
+            ).absoluteString,
+            "http://scouting-mac.local:3000/s/abc_123"
+        )
+
+        for value in [
+            "http://attacker.local:3000/s/abc_123",
+            "http://localhost:3001/s/abc_123",
+            "http://localhost:3000/s/abc_123?query=1",
+            "https://fotolokashen.com/s/abc_123"
+        ] {
+            XCTAssertThrowsError(try ShareLinkURLValidator.validate(value, localBackendURL: backend))
+        }
+        XCTAssertThrowsError(
+            try ShareLinkURLValidator.validate(
+                "http://localhost:3000/s/abc_123",
+                localBackendURL: URL(string: "http://attacker.example:3000")
+            )
+        )
+        XCTAssertThrowsError(try ShareLinkURLValidator.validate("http://localhost:3000/s/abc_123"))
+    }
+    #endif
 }
