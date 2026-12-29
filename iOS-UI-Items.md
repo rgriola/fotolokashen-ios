@@ -49,3 +49,12 @@ in iOS Do a final review of the work we did to make sure create and edit locatio
 
 >> 
 swiftlint lint --no-cache
+
+>> 
+
+iOS showed a warning in Edit Location Details >  Message : Updating Photos (long pause) then "Photos Didn't fully load.  Reopen to edit them." 
+
+iOS did not crash but the UI would not activate the save button after making a "Set Primary Photo" selector. In this state I opened the Add Photos button then immediately closed it and this activated the Save button - but I did not add any photos. then I scrolled and the Save button activation reverted to unavailabe.  This is the production app on the production server.  Also Primary Photo is not being picked up in location display.  Please trace.   
+
+
+Location Details - full screen display updates but the My Spots list UI does not after save. 
