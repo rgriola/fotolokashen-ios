@@ -362,7 +362,7 @@ final class ShareManagementBehaviorTests: XCTestCase {
         model.selectVisibility(.public)
         XCTAssertEqual(
             model.audiencePickerAccessibilityValue,
-            "Public. Not saved. Save audience to apply this selection."
+            "Public. Not saved. Activate Update to apply this selection."
         )
 
         ShareManagementProtocol.stub("GET", empty, status: -1)
@@ -376,7 +376,7 @@ final class ShareManagementBehaviorTests: XCTestCase {
         XCTAssertEqual(model.draftVisibility, .public)
         XCTAssertFalse(model.hasVerifiedListing)
         XCTAssertTrue(model.audiencePickerAccessibilityValue.contains("could not be verified"))
-        XCTAssertTrue(model.locationAudienceDescription(for: .public).contains("unsaved draft"))
+        XCTAssertEqual(model.audienceMessage, "Visibility couldn't be confirmed. Reload to try again.")
 
         ShareManagementProtocol.stub("GET", empty)
         model.returnedToForeground()
@@ -393,7 +393,10 @@ final class ShareManagementBehaviorTests: XCTestCase {
         XCTAssertEqual(model.draftVisibility, .private)
         XCTAssertEqual(model.verifiedVisibility, .public)
         XCTAssertTrue(model.audienceChangedDuringReload)
-        XCTAssertTrue(model.locationAudienceDescription(for: .private).contains("changed during reload"))
+        XCTAssertEqual(
+            model.audienceMessage,
+            "Visibility changed elsewhere. Private locations cannot be shared or viewed. Tap Update to save."
+        )
         XCTAssertTrue(model.canSaveVisibility)
     }
 
@@ -431,39 +434,23 @@ final class ShareManagementBehaviorTests: XCTestCase {
         }
     }
 
-    func testAudienceDescriptionDistinguishesSavedDraftAndUnconfirmedStates() async throws {
+    func testAudienceMessageDistinguishesSavedDraftAndUnconfirmedStates() async throws {
         ShareManagementProtocol.stub("GET", empty)
         let detail = try save()
         let model = editableModel(repository: LocationRepository(), loadSave: { _ in detail })
         defer { model.deactivate() }
         await load(model, activate: true)
 
-        XCTAssertEqual(
-            model.locationAudienceDescription(for: .following),
-            "You and people who follow you can view this saved location, subject to other access restrictions."
-        )
+        XCTAssertEqual(model.audienceMessage, "People who follow you can see this.")
         model.selectVisibility(.private)
-        XCTAssertEqual(
-            model.locationAudienceDescription(for: .private),
-            "Not saved. If you save this audience, only you can view this saved location, subject to other access restrictions."
-        )
-
-        let unconfirmed = try JSONDecoder().decode(
-            LocationVisibility.self, from: Data(#""future-value""#.utf8)
-        )
-        let unknownDescription = "The saved-location audience is unconfirmed. Who can view this location is unknown."
-        XCTAssertEqual(model.locationAudienceDescription(for: nil), unknownDescription)
-        XCTAssertEqual(model.locationAudienceDescription(for: unconfirmed), unknownDescription)
+        XCTAssertEqual(model.audienceMessage, "Private locations cannot be shared or viewed. Tap Update to save.")
 
         let location = editableLocation()
         let uncertainRepository = LocationRepository()
         uncertainRepository.replaceLocations([location])
         uncertainRepository.invalidateVisibility(for: location)
         let uncertainModel = editableModel(repository: uncertainRepository, loadSave: { _ in detail })
-        XCTAssertEqual(
-            uncertainModel.locationAudienceDescription(for: .private),
-            "The saved audience could not be confirmed. Who can view this location is unknown; reload before changing it."
-        )
+        XCTAssertEqual(uncertainModel.audienceMessage, "Visibility couldn't be confirmed. Reload to try again.")
     }
 }
 

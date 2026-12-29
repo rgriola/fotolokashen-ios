@@ -177,6 +177,8 @@ final class EditLocationViewModel {
     // Keep the form locked after success until the view dismisses.
     private var hasCompletedSave = false
     var errorMessage: String?
+    /// The last save stopped at a photo upload, before any form change was sent.
+    private(set) var photoUploadFailed = false
     // A snapshot belongs to this view model and may only be executed once.
     @ObservationIgnored private var activeSaveID: UUID?
     @ObservationIgnored private var saveExecutionStarted = false
@@ -221,6 +223,7 @@ final class EditLocationViewModel {
         location: Location,
         saveOperations: SaveOperations? = nil,
         assessmentOperations: EditLocationAssessmentOperations? = nil,
+        photoAdditionOperations: EditorPhotoAddModel.Operations? = nil,
         fetchPhotos: @escaping @MainActor (Int) async throws -> PhotosResponse = { locationID in
             try await APIClient.shared.get("/api/locations/\(locationID)/photos?limit=100")
         }
@@ -229,7 +232,9 @@ final class EditLocationViewModel {
         self.saveOperations = saveOperations ?? .production
         self.assessmentOperations = assessmentOperations ?? .production
         self.fetchPhotos = fetchPhotos
-        self.photoAdditionModel = EditorPhotoAddModel(locationID: location.id)
+        self.photoAdditionModel = EditorPhotoAddModel(
+            locationID: location.id, operations: photoAdditionOperations
+        )
         populateForm()
     }
 
@@ -486,6 +491,7 @@ final class EditLocationViewModel {
         activeSaveID = id
         isSaving = true
         errorMessage = nil
+        photoUploadFailed = false
         visibilityNeedsConfirmation = false
         return PreparedSave(request: makeUpdateRequest(), photoIDs: photosToDelete, id: id)
     }
@@ -516,6 +522,12 @@ final class EditLocationViewModel {
                 requiresFreshVisibilitySelection = true
                 return nil
             }
+        }
+
+        // New photos go first: if one fails, nothing else has changed and Save can be retried.
+        let additionIDs = uploadableAdditionIDs
+        if !additionIDs.isEmpty {
+            guard await uploadAdditions(additionIDs) else { return nil }
         }
 
         // A visibility write is attempted before separate photo-delete requests.
@@ -588,6 +600,49 @@ final class EditLocationViewModel {
         var confirmed = updated
         confirmed.photos = refreshed.photos
         return confirmed
+    }
+
+    private func uploadAdditions(_ ids: [UUID]) async -> Bool {
+        for id in ids {
+            await photoAdditionModel.upload(id: id)
+            guard isUploadedAddition(id) else { break }
+        }
+        let failure = photoAdditionModel.errorMessage
+        await photoAdditionModel.refresh()
+        if photoAdditionModel.errorMessage == nil, let refreshed = photoAdditionModel.serverPhotos {
+            photos = refreshed
+            photoMetadataDraftState.hasCompleteMetadata = true
+        }
+        guard !ids.allSatisfy(isUploadedAddition) else { return true }
+
+        photoUploadFailed = true
+        let recovery = hasUnconfirmedAddition
+            ? "A photo couldn't be confirmed, so your other changes weren't saved. Close and reopen Edit Location to check it."
+            : "A photo didn't upload, so your other changes weren't saved. Tap Save to try again."
+        errorMessage = [failure, recovery].compactMap { $0 }.joined(separator: "\n")
+        return false
+    }
+
+    private func isUploadedAddition(_ id: UUID) -> Bool {
+        guard let item = photoAdditions.first(where: { $0.id == id }),
+              case .uploaded = item.state else { return false }
+        return true
+    }
+
+    private var uploadableAdditionIDs: [UUID] {
+        photoAdditions.compactMap { item in
+            switch item.state {
+            case .ready, .uploadFailed, .associationRejected: item.id
+            default: nil
+            }
+        }
+    }
+
+    private var hasUnconfirmedAddition: Bool {
+        photoAdditions.contains { item in
+            if case .associationUncertain = item.state { return true }
+            return false
+        }
     }
 
     private func recordPartialSave(confirmed updated: Location) {
@@ -671,12 +726,6 @@ extension EditLocationViewModel {
     }
 
     /// Also permits recovery when a refreshed list no longer contains a draft.
-    func discardPhotoMetadataEdits() {
-        guard canEdit else { return }
-        photoMetadataDraftState.captions.removeAll()
-        photoMetadataDraftState.selectedPrimaryPhotoID = nil
-    }
-
     private var photoMetadataUpdates: [PhotoMetadataUpdate] {
         let changed = photos.compactMap { photo -> PhotoMetadataUpdate? in
             let caption = photoCaption(id: photo.id)
@@ -721,12 +770,6 @@ extension EditLocationViewModel {
     func removePhotoAddition(id: UUID) {
         guard canEdit else { return }
         photoAdditionModel.remove(id: id)
-    }
-
-    func uploadPhotoAddition(id: UUID) async {
-        guard canEdit, !isLoadingPhotos else { return }
-        photoMetadataDraftState.hasCompleteMetadata = false
-        await photoAdditionModel.upload(id: id)
     }
 
     func setPhotoAdditionCaption(_ caption: String?, id: UUID) {
@@ -798,11 +841,11 @@ extension EditLocationViewModel {
     }
 
     var canSave: Bool {
-        guard canEdit, !photoAdditionModel.hasPending,
+        guard canEdit, !hasUnconfirmedAddition,
               !locationName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return false
         }
-        guard hasChanges else { return false }
+        guard hasChanges || !uploadableAdditionIDs.isEmpty else { return false }
         guard photoMetadataIsValid else { return false }
         guard LimitedTextField.allCases.allSatisfy({ validationMessage(for: $0) == nil }) else { return false }
         guard webMetadataIsValid else { return false }

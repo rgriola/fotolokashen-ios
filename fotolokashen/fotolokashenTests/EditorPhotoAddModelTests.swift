@@ -278,6 +278,43 @@ final class EditorPhotoAddModelTests: XCTestCase {
         XCTAssertTrue(service.calls.isEmpty)
     }
 
+    func testSaveUploadsStagedPhotosBeforeSavingTheForm() async throws {
+        let service = FakeEditorPhotoOperations()
+        let fixture = try PhotoSaveFixture()
+        let edit = fixture.makeEditor(photoAdditionOperations: service.operations)
+        edit.isLoadingPhotos = false
+        service.fetchReplies.append(.success(try decode(photosResponse(count: 0))))
+        await edit.refreshPhotoAdditions()
+        XCTAssertFalse(edit.canSave)
+        XCTAssertEqual(edit.stagePhotoAdditions(makePhotos(1)), 1)
+
+        // The first attempt fails, so nothing else may be written.
+        service.fetchReplies.append(.success(try decode(photosResponse(count: 0))))
+        service.stageReplies.append(.failure(URLError(.badServerResponse)))
+        service.fetchReplies.append(.success(try decode(photosResponse(count: 0))))
+        let failed = await edit.saveChanges(try XCTUnwrap(edit.beginSave()))
+
+        XCTAssertNil(failed)
+        XCTAssertTrue(edit.photoUploadFailed)
+        XCTAssertTrue(fixture.calls.isEmpty)
+        XCTAssertTrue(edit.canSave)
+
+        service.fetchReplies.append(.success(try decode(photosResponse(count: 0))))
+        service.stageReplies.append(.success(try decode(stagedUploadResponse(filePath: "/editor/new.jpg"))))
+        service.associationReplies.append(.success(try decode(
+            #"{"id":78,"imagekitFilePath":"/editor/new.jpg","url":"https://cdn.example.test/photo.jpg","thumbnailUrl":"https://cdn.example.test/thumb.jpg","uploadedAt":"2026-01-01T00:00:00Z","isPrimary":false}"#
+        )))
+        service.fetchReplies.append(.success(try decode(
+            photosResponse(count: 1, filePath: "/editor/new.jpg", photoID: 78)
+        )))
+        let saved = await edit.saveChanges(try XCTUnwrap(edit.beginSave()))
+
+        XCTAssertNotNil(saved)
+        XCTAssertFalse(edit.photoUploadFailed)
+        XCTAssertEqual(fixture.calls, ["patch"])
+        XCTAssertEqual(edit.photos.map(\.id), [78])
+    }
+
     private func decode<T: Decodable>(_ json: String) throws -> T {
         try JSONDecoder().decode(T.self, from: Data(json.utf8))
     }

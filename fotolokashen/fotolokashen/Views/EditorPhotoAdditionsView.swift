@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Adds photos independently of the editor's form save and exposes recovery per photo.
+/// Stages new photos; they upload when the editor's Save button is tapped.
 struct EditorPhotoAdditionsView: View {
     let viewModel: EditLocationViewModel
 
@@ -26,13 +26,15 @@ struct EditorPhotoAdditionsView: View {
     }
 
     var body: some View {
-        Text("Edit captions before uploading each photo. Uploads are separate from Save. Deletions do not free space until saved.")
-            .font(.footnote)
-            .foregroundStyle(Color.secondary)
-
         statusMessages
         additionRows
-        refreshButton
+        if remaining == 0 {
+            Text(viewModel.photosToDelete.isEmpty
+                ? "\(ConfigLoader.maxPhotosPerLocation)-photo limit reached."
+                : "\(ConfigLoader.maxPhotosPerLocation)-photo limit reached. Save to free up deleted photos.")
+                .font(.footnote)
+                .foregroundStyle(Color.secondary)
+        }
         photoSourceControls
     }
 
@@ -65,18 +67,18 @@ struct EditorPhotoAdditionsView: View {
     }
 
     private var additionRows: some View {
-        ForEach(Array(viewModel.photoAdditions.enumerated()), id: \.element.id) { index, item in
+        ForEach(Array(stagedItems.enumerated()), id: \.element.id) { index, item in
             additionRow(item, number: index + 1)
         }
     }
 
-    private var refreshButton: some View {
-        Button("Refresh Photos") {
-            dlog("EditLocation", "Refresh photos tapped")
-            Task { await viewModel.refreshPhotoAdditions() }
+    // Uploaded photos move to the location's photo list once it reloads.
+    private var stagedItems: [EditorPhotoAddModel.Item] {
+        let listed = Set(viewModel.photos.map(\.id))
+        return viewModel.photoAdditions.filter { item in
+            if case .uploaded(let photoID) = item.state { return !listed.contains(photoID) }
+            return true
         }
-        .frame(minWidth: 44, minHeight: 44)
-        .accessibilityHint("Reloads photo status and storage availability.")
     }
 
     private var photoSourceControls: some View {
@@ -92,7 +94,9 @@ struct EditorPhotoAdditionsView: View {
         } label: {
             Label("Add Photos", systemImage: "plus")
         }
-        .frame(minWidth: 44, minHeight: 44)
+        .menuStyle(.button)
+        .buttonStyle(ActionButtonStyle())
+        .disabled(remaining == 0 || !viewModel.canEdit)
         .accessibilityFocused($addPhotosFocused)
         .accessibilityHint("Choose photos from your library or take photos.")
         .task {
@@ -155,7 +159,6 @@ struct EditorPhotoAdditionsView: View {
         await viewModel.refreshPhotoAdditions()
         guard viewModel.photoAdditionError == nil, viewModel.canEdit else { return }
         guard remaining > 0 else {
-            notice = "The 25-photo limit is reached. Save deletions before adding more."
             return
         }
         selectionLimit = remaining
@@ -170,9 +173,13 @@ struct EditorPhotoAdditionsView: View {
         guard !photos.isEmpty else { return }
         let accepted = viewModel.stagePhotoAdditions(photos)
         if accepted == photos.count {
-            notice = "Added \(accepted) selected photo\(accepted == 1 ? "" : "s"). Edit each caption before uploading."
+            notice = nil
+            UIAccessibility.post(
+                notification: .announcement,
+                argument: "Added \(accepted) selected photo\(accepted == 1 ? "" : "s")."
+            )
         } else {
-            notice = "Added \(accepted) of \(photos.count) selections. Refresh photos and check the 25-photo limit or your session."
+            notice = "Added \(accepted) of \(photos.count) photos. The limit is \(ConfigLoader.maxPhotosPerLocation)."
         }
     }
 
@@ -198,7 +205,18 @@ struct EditorPhotoAdditionsView: View {
                 .scaledToFill()
                 .frame(width: 60, height: 60)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
-                .accessibilityHidden(true)
+                .overlay(alignment: .bottomTrailing) {
+                    if case .ready = item.state {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.title3)
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, Color.success)
+                            .padding(2)
+                    }
+                }
+                .accessibilityElement()
+                .accessibilityLabel("Selected photo \(number)")
+                .accessibilityValue(isReady(item) ? "Ready to upload" : "")
 
             VStack(alignment: .leading, spacing: 6) {
                 switch item.state {
@@ -219,38 +237,28 @@ struct EditorPhotoAdditionsView: View {
 
                 switch item.state {
                 case .ready:
-                    Text("Ready to upload")
-                        .accessibilityValue("Ready to upload")
-                    uploadButton(item.id, title: "Upload", number: number)
-                    removeButton(item.id, number: number)
+                    EmptyView()
                 case .uploading:
                     ProgressView("Uploading…")
                         .accessibilityLabel("Uploading photo")
                         .accessibilityValue("In progress")
                 case .uploadFailed(let reason):
                     Text("Upload failed: \(reason)")
-                    uploadButton(item.id, title: "Retry Upload", number: number)
-                    removeButton(item.id, number: number)
+                        .foregroundStyle(Color.destructive)
                 case .associating:
                     ProgressView("Adding to location…")
                         .accessibilityLabel("Adding photo to location")
                         .accessibilityValue("In progress")
                 case .associationRejected(let reason, let retryNotBefore):
                     Text("Not added: \(reason)")
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        uploadButton(item.id, title: "Retry Adding", number: number)
-                            .disabled(context.date < retryNotBefore)
-                        if context.date < retryNotBefore {
-                            Text("Retry available after \(retryNotBefore.formatted(date: .omitted, time: .shortened)).")
-                                .font(.caption)
-                        }
+                        .foregroundStyle(Color.destructive)
+                    if retryNotBefore > Date() {
+                        Text("Save again after \(retryNotBefore.formatted(date: .omitted, time: .shortened)).")
+                            .font(.caption)
                     }
-                    removeButton(item.id, number: number)
-                    Text("Removing this selection may leave an unassociated uploaded file.")
-                        .font(.caption)
                 case .associationUncertain(let reason):
                     Text("Addition not confirmed: \(reason)")
-                    Text("Refresh Photos to check. If still unconfirmed, close the editor and refresh the location before deciding whether to add this photo again.")
+                    Text("Reopen Edit Location to check before adding it again.")
                         .font(.caption)
                 case .uploaded:
                     Text("Added to location")
@@ -258,36 +266,27 @@ struct EditorPhotoAdditionsView: View {
             }
             .font(.footnote)
             .fixedSize(horizontal: false, vertical: true)
+
+            Spacer()
+
+            switch item.state {
+            case .ready, .uploadFailed, .associationRejected:
+                removeButton(item.id, number: number)
+            default:
+                EmptyView()
+            }
     }
 
-    private func uploadButton(_ id: UUID, title: String, number: Int) -> some View {
-        Button(title) {
-            dlog("EditLocation", "Upload photo tapped")
-            Task {
-                await viewModel.uploadPhotoAddition(id: id)
-                if let item = viewModel.photoAdditions.first(where: { $0.id == id }),
-                   case .uploaded = item.state {
-                    await viewModel.refreshPhotoAdditions()
-                }
-            }
-        }
-        .buttonStyle(.borderless)
-        .frame(minWidth: 44, minHeight: 44)
-        .accessibilityLabel("\(title), selected photo \(number)")
-        .accessibilityHint(title == "Retry Upload"
-            ? "Retries uploading this photo."
-            : title == "Retry Adding"
-            ? "Retries adding this photo to the location."
-            : "Uploads this photo to the location.")
+    private func isReady(_ item: EditorPhotoAddModel.Item) -> Bool {
+        if case .ready = item.state { return true }
+        return false
     }
 
     private func removeButton(_ id: UUID, number: Int) -> some View {
-        Button("Remove Selection", role: .destructive) {
+        PhotoTrashButton {
             dlog("EditLocation", "Remove photo selection tapped")
             viewModel.removePhotoAddition(id: id)
         }
-        .buttonStyle(.borderless)
-        .frame(minWidth: 44, minHeight: 44)
         .accessibilityLabel("Remove selected photo \(number)")
         .accessibilityHint("Removes this photo from the pending selections.")
     }
