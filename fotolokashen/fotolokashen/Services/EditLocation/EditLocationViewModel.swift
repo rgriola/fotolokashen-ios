@@ -753,7 +753,7 @@ extension EditLocationViewModel {
     /// Refresh capacity and reconcile uncertain associations before staging more.
     func refreshPhotoAdditions() async {
         guard canEdit, !isLoadingPhotos else { return }
-        photoMetadataDraftState.hasCompleteMetadata = false
+        // A failed or cancelled refresh keeps the list already loaded, so it must not lock Save.
         await photoAdditionModel.refresh()
         if photoAdditionModel.errorMessage == nil, let refreshed = photoAdditionModel.serverPhotos {
             photos = refreshed
