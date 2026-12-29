@@ -95,7 +95,7 @@ final class LocationShareManagementModel {
             if audienceChangedDuringReload {
                 return "\(title). Not saved. The saved audience changed during reload; review before saving."
             }
-            return "\(title). Not saved. Save audience to apply this selection."
+            return "\(title). Not saved. Activate Update to apply this selection."
         }
         return "\(title). Saved audience."
     }
@@ -105,8 +105,8 @@ final class LocationShareManagementModel {
             return "Reload links and visibility before changing the audience."
         }
         return draftVisibility == verifiedVisibility
-            ? "Choose an audience, then save it to apply the change."
-            : "This audience is not applied yet. Activate Save audience to apply it."
+            ? "Choose who can see this, then activate Update."
+            : "Not applied yet. Activate Update to apply it."
     }
 
     func selectVisibility(_ value: LocationVisibility?) {
@@ -128,41 +128,6 @@ final class LocationShareManagementModel {
             links.isEmpty
     }
 
-    var shareAvailabilityDescription: String {
-        if isLoading { return "Checking whether this location can be shared." }
-        if isSavingVisibility { return "Saving the audience before sharing." }
-        if draftVisibility != nil && draftVisibility != verifiedVisibility {
-            return "Save or discard the audience change before creating a link."
-        }
-        if location.map({ repository.requiresVisibilityConfirmation(for: $0) }) == true {
-            return "The audience is unconfirmed. Refresh the location before creating a link."
-        }
-        guard verifiedVisibility?.isConfirmed == true else {
-            return "The saved-location audience could not be confirmed. Refresh the location before creating a link."
-        }
-        guard visibilityPolicy != nil, let canCreateShare else {
-            return "Sharing availability could not be confirmed. Reload before creating a link."
-        }
-        guard canCreateShare else {
-            switch shareBlockReason {
-            case .some(.privateAccount):
-                return "A private account cannot create a share link. Change your account visibility to enable sharing."
-            case .some(.privateLocation):
-                return "A private location cannot create a share link. Change its audience above."
-            case .some(.notCreator):
-                return "Only the location creator can create a share link."
-            case .some(.unavailable), .none:
-                return "Sharing is currently unavailable."
-            }
-        }
-        if verifiedVisibility?.value == .private {
-            return "The saved visibility and server availability do not match. Refresh the location before creating a link."
-        }
-        guard links.isEmpty else {
-            return "Revoke existing links, or wait for them to expire."
-        }
-        return "Sharing availability is confirmed."
-    }
 
     init(
         locationID: Int,
@@ -189,68 +154,32 @@ final class LocationShareManagementModel {
         self.onVisibilityChanged = onVisibilityChanged
     }
 
-    func locationAudienceDescription(for visibility: LocationVisibility?) -> String {
-        let saveIsUncertain = location.map {
-            repository.requiresVisibilityConfirmation(for: $0)
-        } ?? false
-        let isUnsavedDraft = visibility != nil && visibility != self.visibility
-        if let statusDescription = audienceVerificationDescription(
-            isUnsavedDraft: isUnsavedDraft,
-            saveIsUncertain: saveIsUncertain
-        ) {
-            return statusDescription
-        }
-        guard let visibility, visibility.isConfirmed else {
-            return "The saved-location audience is unconfirmed. Who can view this location is unknown."
-        }
+    /// The single status line shown under the visibility picker.
+    var audienceMessage: String {
+        if isLoading { return "Checking visibility…" }
+        if isSavingVisibility { return "Saving visibility…" }
+        let unconfirmed = "Visibility couldn't be confirmed. Reload to try again."
+        guard location.map({ repository.requiresVisibilityConfirmation(for: $0) }) != true,
+              hasVerifiedListing, verifiedVisibility?.isConfirmed == true,
+              let draft = draftVisibility ?? verifiedVisibility, draft.isConfirmed,
+              let visibilityPolicy else { return unconfirmed }
 
-        let description: String
-        switch visibility.value {
-        case .public:
-            description = "Anyone can view this saved location, subject to other access restrictions."
-        case .private:
-            description = "Only you can view this saved location, subject to other access restrictions."
-        case .following:
-            guard let visibilityPolicy else {
-                return "The following-audience policy is unconfirmed. Who can view this saved location is unknown."
+        let audience = ShareVisibilityWarning.audienceMessage(for: draft, policy: visibilityPolicy)
+        if draft != verifiedVisibility {
+            let prefix = audienceChangedDuringReload ? "Visibility changed elsewhere. " : ""
+            return "\(prefix)\(audience) Tap Update to save."
+        }
+        if draft.value == .private { return audience }
+
+        guard canCreateShare == true else {
+            switch shareBlockReason {
+            case .privateAccount: return "Your account is private, so links can't be created."
+            case .notCreator: return "Only the location creator can create a link."
+            case .privateLocation: return unconfirmed
+            case .unavailable, nil: return "Sharing is unavailable. Reload to try again."
             }
-            description = visibilityPolicy.followingAudienceDescription
-                .replacingOccurrences(of: ".", with: ", subject to other access restrictions.")
         }
-
-        if verifiedVisibility == visibility {
-            return description
-        }
-
-        let conditionalDescription = String(description.prefix(1)).lowercased()
-            + String(description.dropFirst())
-        if audienceChangedDuringReload {
-            return "The saved audience changed during reload. Your selection is still not saved. If you save this audience, \(conditionalDescription)"
-        }
-        return "Not saved. If you save this audience, \(conditionalDescription)"
-    }
-
-    private func audienceVerificationDescription(
-        isUnsavedDraft: Bool,
-        saveIsUncertain: Bool
-    ) -> String? {
-        if isSavingVisibility {
-            return "The saved audience is being changed. The new audience is not confirmed yet."
-        }
-        if saveIsUncertain {
-            return "The saved audience could not be confirmed. Who can view this location is unknown; reload before changing it."
-        }
-        if isLoading {
-            return isUnsavedDraft
-                ? "The saved audience is being rechecked. Your selection remains an unsaved draft and has not been applied."
-                : "The saved audience is being rechecked. Who can view this location is not confirmed until reload finishes."
-        }
-        if !hasVerifiedListing {
-            return isUnsavedDraft
-                ? "The saved audience could not be verified. Your selection remains an unsaved draft; reload to confirm current access before saving."
-                : "The saved audience could not be verified. Who can view this location is unknown; reload before changing it."
-        }
-        return nil
+        return links.isEmpty ? audience : "\(audience) Revoke the current link to create a new one."
     }
 
     private func audienceTitle(for visibility: LocationVisibility) -> String {

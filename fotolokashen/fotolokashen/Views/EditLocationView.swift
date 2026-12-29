@@ -164,13 +164,18 @@ struct EditLocationView: View {
                 }
                 Text(partialSaveAlertMessage)
             }
-            .alert("Save Not Confirmed", isPresented: $showingSaveError) {
+            .alert(
+                viewModel.photoUploadFailed ? "Photo Upload Failed" : "Save Not Confirmed",
+                isPresented: $showingSaveError
+            ) {
                 Button("OK", role: .cancel) {}
             } message: {
                 if let error = viewModel.errorMessage {
                     Text(error)
                 }
-                if saveIncludedPhotoDeletions {
+                if viewModel.photoUploadFailed {
+                    EmptyView()
+                } else if saveIncludedPhotoDeletions {
                     Text("The metadata save outcome is unconfirmed. Staged photo removals were not applied. Close this editor, refresh your location list, then reopen the location before retrying.")
                 } else {
                     Text("Your changes may or may not have been saved. Close this editor, refresh your location list, then reopen the location before retrying.")
@@ -180,7 +185,7 @@ struct EditLocationView: View {
                 Button("Save Changes") { performSave() }
                 Button("Keep Editing", role: .cancel) {}
             } message: {
-                Text("Your edited location fields, tags, photo captions, primary selection, and any marked photo deletions will be saved.")
+                Text("Your edits, new photos, and any marked photo deletions will be saved.")
             }
             .confirmationDialog("Discard changes?", isPresented: $showingDiscardConfirmation, titleVisibility: .visible) {
                 Button("Discard Changes", role: .destructive) { dismiss() }
@@ -364,7 +369,6 @@ private struct EditLocationPhotosSection: View {
     @AccessibilityFocusState private var deletePhotoFocusID: Int?
     @AccessibilityFocusState private var undoAllDeletionsFocused: Bool
     @State private var showingDeletePhotoConfirmation = false
-    @State private var showingDiscardPhotoMetadataConfirmation = false
     @State private var photoToDeleteId: Int?
 
     var body: some View {
@@ -393,17 +397,6 @@ private struct EditLocationPhotosSection: View {
             } message: {
                 Text("This photo will be permanently deleted when you save.")
             }
-            .confirmationDialog(
-                "Discard caption and primary photo changes?",
-                isPresented: $showingDiscardPhotoMetadataConfirmation,
-                titleVisibility: .visible
-            ) {
-                Button("Discard Photo Metadata Changes", role: .destructive) {
-                    viewModel.discardPhotoMetadataEdits()
-                }
-            } message: {
-                Text("Photo and Other Info Edits Not Deleted.")
-            }
     }
 
     private var photosSection: some View {
@@ -423,27 +416,11 @@ private struct EditLocationPhotosSection: View {
                 }
             }
 
-
-            /* I don't think we need this section. If the user makes changes to the photos then 
-            // the info is saved or not. this section shows all these statements that make no sense. 
-            // 
-            */
-            if !viewModel.isLoadingPhotos {
-                if !viewModel.canEditPhotoMetadata {
-                    Text("Photo captions and primary selection are unavailable until a complete photo list is loaded. Refresh Photos to try again.")
-                        .font(.footnote)
-                        .foregroundStyle(Color.secondary)
-                } else if !viewModel.photos.isEmpty {
-                    Text("Caption and primary photo changes are saved with the location.")
-                        .font(.footnote)
-                        .foregroundStyle(Color.secondary)
-                }
-                Button("Discard Photo Metadata Changes") {
-                    showingDiscardPhotoMetadataConfirmation = true
-                }
-                .frame(minWidth: 44, minHeight: 44)
-                .disabled(!viewModel.canEdit || !viewModel.canEditPhotoMetadata)
-                .accessibilityHint("Discards staged caption and primary photo changes, but keeps other edits.")            
+            // Without this, a failed photo load leaves the captions silently disabled.
+            if !viewModel.isLoadingPhotos && viewModel.canEdit && !viewModel.canEditPhotoMetadata {
+                Text("Photos didn't fully load. Reopen to edit them.")
+                    .font(.footnote)
+                    .foregroundStyle(Color.secondary)
             }
 
             if !viewModel.photosToDelete.isEmpty {
@@ -471,14 +448,11 @@ private struct EditLocationPhotosSection: View {
                 .accessibilityHint("Cancels all staged photo deletions.")
             }
             if !viewModel.isLoadingPhotos {
-                Text("Selected photos are uploaded to this location separately from Save. Embedded photo details, including GPS when present, may be included.")
-                    .font(.footnote)
-                    .foregroundStyle(Color.secondary)
                 EditorPhotoAdditionsView(viewModel: viewModel)
             }
         } header: {
             Label(
-                "Photos (\(viewModel.photos.filter { !viewModel.photosToDelete.contains($0.id) }.count))",
+                "Photos (\(viewModel.photos.filter { !viewModel.photosToDelete.contains($0.id) }.count)/\(ConfigLoader.maxPhotosPerLocation))",
                 systemImage: AppIcons.photoStack
             )
         }
@@ -578,14 +552,14 @@ private struct EditLocationPhotosSection: View {
         Spacer()
 
         if !isDeleted {
-            MarkPhotoForDeletionButton(
-                accessibilityLabel: "Mark photo \(number), \(photoDescription), for deletion",
-                isDisabled: !viewModel.canEditPhotoMetadata
-            ) {
+            PhotoTrashButton {
                 guard viewModel.canEdit else { return }
                 photoToDeleteId = photo.id
                 showingDeletePhotoConfirmation = true
             }
+            .disabled(!viewModel.canEditPhotoMetadata)
+            .accessibilityLabel("Mark photo \(number), \(photoDescription), for deletion")
+            .accessibilityHint("Opens a confirmation to mark this photo for deletion when you save.")
             .accessibilityFocused($deletePhotoFocusID, equals: photo.id)
         }
     }
@@ -723,25 +697,6 @@ private extension EditLocationView {
 
     var permitCostAccessibilityHint: String {
         return "Value must be between 0.00 to 99999.99."
-    }
-}
-
-private struct MarkPhotoForDeletionButton: View {
-    let accessibilityLabel: String
-    let isDisabled: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: AppIcons.delete)
-                .foregroundStyle(Color.destructive)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        .disabled(isDisabled)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityHint("Opens a confirmation to mark this photo for deletion when you save.")
     }
 }
 

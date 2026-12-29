@@ -136,7 +136,7 @@ nonisolated enum LocationVisibilityPolicy: String, Codable, Sendable {
 
     var followingAudienceTitle: String {
         switch self {
-        case .peopleIFollow: return "People You Follow"
+        case .peopleIFollow: return "People I follow"
         case .followers: return "Your Followers"
         case .approvedFollowers: return "Your Approved Followers"
         }
@@ -144,9 +144,9 @@ nonisolated enum LocationVisibilityPolicy: String, Codable, Sendable {
 
     var followingAudienceDescription: String {
         switch self {
-        case .peopleIFollow: return "You and people you follow can view this saved location."
-        case .followers: return "You and people who follow you can view this saved location."
-        case .approvedFollowers: return "You and people you approved to follow you can view this saved location."
+        case .peopleIFollow: return "People you follow can see this."
+        case .followers: return "People who follow you can see this."
+        case .approvedFollowers: return "Followers you approve can see this."
         }
     }
 }

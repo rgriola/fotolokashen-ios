@@ -53,7 +53,7 @@ final class PhotoSaveFixture {
     }
 
     @MainActor
-    func makeEditor() -> EditLocationViewModel {
+    func makeEditor(photoAdditionOperations: EditorPhotoAddModel.Operations? = nil) -> EditLocationViewModel {
         EditLocationViewModel(location: original, saveOperations: .init(
             policy: { _ in
                 self.calls.append("policy")
@@ -80,7 +80,7 @@ final class PhotoSaveFixture {
                 return self.refreshResult
             },
             updateError: { self.failedUpdate ? self.updateFailureMessage : nil }
-        ), fetchPhotos: { locationID in
+        ), photoAdditionOperations: photoAdditionOperations, fetchPhotos: { locationID in
             self.fetchedLocationIDs.append(locationID)
             guard let response = self.photoResponse else { throw FixtureError.missingPhotoResponse }
             return response

@@ -249,7 +249,7 @@ final class EditorPhotoAddModel {
                 receipt.upload, locationID, items[index].photo.caption, items[index].photo.exifMetadata, context
             )
             guard APIClient.protectedWorkAllowed(context) else {
-                items[index].state = .associationUncertain("The session changed; refresh to confirm the photo.")
+                items[index].state = .associationUncertain("The session changed; reopen Edit Location to confirm the photo.")
                 return
             }
             items[index].state = .uploaded(photo.id)

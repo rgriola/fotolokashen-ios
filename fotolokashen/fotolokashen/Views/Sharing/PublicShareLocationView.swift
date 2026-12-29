@@ -187,7 +187,7 @@ struct PublicShareLocationView: View {
                         }
 
                         if location.view == .preview {
-                            PublicShareContentSection(title: "Shared location preview") {
+                            PublicShareContentSection(title: "\(location.name) preview") {
                                 Text(authService.isAuthenticated
                                     ? "The server may not authorize your account to view more details for this location."
                                     : "Sign in to let the server check whether your account can view more details.")
