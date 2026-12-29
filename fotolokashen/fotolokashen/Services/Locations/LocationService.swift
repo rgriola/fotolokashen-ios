@@ -538,6 +538,29 @@ final class LocationService {
         }
     }
 
+    nonisolated struct VisibilityRequest: Encodable, Sendable {
+        let visibility: LocationVisibility
+        let expectedVisibilityVersion: Int
+        let expectedVisibilityPolicy: LocationVisibilityPolicy
+    }
+
+    nonisolated struct VisibilityResponse: Decodable, Sendable {
+        let success: Bool
+        let visibility: LocationVisibility
+        let visibilityVersion: Int
+    }
+
+    func updateSaveVisibility(
+        saveID: Int, visibility: LocationVisibility, version: Int, policy: LocationVisibilityPolicy
+    ) async throws -> VisibilityResponse {
+        try await apiClient.patch(
+            "/api/v1/locations/\(saveID)/visibility",
+            body: VisibilityRequest(
+                visibility: visibility, expectedVisibilityVersion: version, expectedVisibilityPolicy: policy
+            )
+        )
+    }
+
     // MARK: - Delete Photo
 
     /// Delete a photo by its ID via DELETE /api/photos/{photoId}

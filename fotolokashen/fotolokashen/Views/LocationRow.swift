@@ -84,8 +84,8 @@ struct LocationRow: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Manage share links for \(location.name)")
-                        .accessibilityHint("Create, share, or revoke links for this location.")
+                        .accessibilityLabel("Manage audience and share links for \(location.name)")
+                        .accessibilityHint("Change your saved-location audience or manage share links.")
                         .accessibilityFocused($isShareTriggerFocused)
                     }
                 }

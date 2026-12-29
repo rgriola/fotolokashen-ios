@@ -262,6 +262,44 @@ extension LocationRepository {
         }
     }
 
+    /// Change the current user's save without requiring ownership of the underlying location.
+    @discardableResult
+    func updateSaveVisibility(
+        _ location: Location, saveID: Int, visibility: LocationVisibility,
+        version: Int, policy: LocationVisibilityPolicy
+    ) async -> Location? {
+        guard visibility.isConfirmed, version >= 0, version < Int32.max,
+              saveID > 0, stateKey(for: location) != nil,
+              saveID == (location.userSaveId ?? cachedSaveID(for: location.id)) else {
+            errorMessage = "Reload this location before changing its visibility."
+            return nil
+        }
+        errorMessage = ""
+        let snapshot = visibilitySnapshot()
+        let update = beginVisibilityUpdate(for: location, requested: visibility, expectedVersion: version)
+        do {
+            let response = try await locationService.updateSaveVisibility(
+                saveID: saveID, visibility: visibility, version: version, policy: policy
+            )
+            guard isCurrentVisibilitySnapshot(snapshot) else { return nil }
+            guard response.success else {
+                completeVisibilityUpdate(nil, for: update)
+                return nil
+            }
+            let identity = VisibilityIdentity(locationID: location.id, userSaveID: saveID)
+            var updated = matchingIndex(for: identity).map { storedLocations[$0] } ?? location
+            updated.userSaveId = saveID
+            updated.visibility = response.visibility
+            updated.visibilityVersion = response.visibilityVersion
+            return completeVisibilityUpdate(updated, for: update)
+        } catch {
+            guard isCurrentVisibilitySnapshot(snapshot) else { return nil }
+            completeVisibilityUpdate(nil, for: update)
+            errorMessage = "Failed to update location: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
     /// Forget visibility only for the affected saved location.
     func invalidateVisibility(for location: Location) {
         _ = markUnconfirmed(for: location)
@@ -559,8 +597,12 @@ extension LocationRepository {
     ) -> Int? {
         _ = visibilityRevision
         if let snapshot, snapshot.epoch != visibilityEpoch { return nil }
-        guard let identity = stateKey(for: location),
-              let state = visibilityStates[identity] else { return location.visibilityVersion }
+        guard let identity = stateKey(for: location) else { return location.visibilityVersion }
+        guard let state = visibilityStates[identity] else {
+            if snapshot != nil { return location.visibilityVersion }
+            return matchingIndex(for: identity).map { storedLocations[$0].visibilityVersion }
+                ?? location.visibilityVersion
+        }
         if state.isUnconfirmed { return state.version }
         if let snapshot, state.revision <= snapshot.revision { return location.visibilityVersion }
         return state.version

@@ -2,12 +2,26 @@ import Foundation
 
 /// API models and operations for temporary, revocable location share links.
 nonisolated struct LocationShareService: Sendable {
+    #if DEBUG
+    static let shared = LocationShareService(client: .shared, localBackendURL: ConfigLoader.shared.backendURL)
+    #else
     static let shared = LocationShareService(client: .shared)
+    #endif
 
     private let client: APIClient
+    private let localBackendURL: URL?
 
-    init(client: APIClient) {
+    init(client: APIClient, localBackendURL: URL? = nil) {
         self.client = client
+        self.localBackendURL = localBackendURL
+    }
+
+    var usesLocalSharing: Bool {
+        #if DEBUG
+        return localBackendURL.flatMap(ShareLinkURLValidator.localBackendComponents) != nil
+        #else
+        return false
+        #endif
     }
 
     func create(locationID: Int) async throws -> CreatedLocationShare {
@@ -15,7 +29,7 @@ nonisolated struct LocationShareService: Sendable {
             "/api/locations/\(locationID)/share",
             authenticated: true
         )
-        let url = try ShareLinkURLValidator.validate(response.shareUrl)
+        let url = try ShareLinkURLValidator.validate(response.shareUrl, localBackendURL: localBackendURL)
         return CreatedLocationShare(shareId: response.shareId, url: url, expiresAt: response.expiresAt)
     }
 
@@ -307,25 +321,60 @@ enum LocationShareServiceError: Error {
 }
 
 nonisolated enum ShareLinkURLValidator {
-    static func validate(_ value: String) throws -> URL {
-        guard let components = URLComponents(string: value),
-              components.scheme?.lowercased() == "https",
-              components.host?.lowercased() == "fotolokashen.com",
+    static func validate(_ value: String, localBackendURL: URL? = nil) throws -> URL {
+        guard var components = URLComponents(string: value),
               components.user == nil,
               components.password == nil,
-              components.port == nil || components.port == 443,
               components.query == nil,
               components.fragment == nil,
               let token = token(inPercentEncodedPath: components.percentEncodedPath),
-              let url = components.url else {
+              isValidToken(token) else {
             throw LocationShareServiceError.invalidShareURL
         }
 
-        guard isValidToken(token) else {
+        #if DEBUG
+        if let localBackendURL, let backend = localBackendComponents(localBackendURL) {
+            let host = components.host?.lowercased()
+            guard components.scheme?.lowercased() == "http",
+                  (components.port ?? 80) == (backend.port ?? 80),
+                  host == backend.host?.lowercased() || host == "localhost" || host == "127.0.0.1" else {
+                throw LocationShareServiceError.invalidShareURL
+            }
+            components.host = backend.host
+            components.port = backend.port
+            guard let url = components.url else { throw LocationShareServiceError.invalidShareURL }
+            return url
+        }
+        #endif
+
+        guard components.scheme?.lowercased() == "https",
+              components.host?.lowercased() == "fotolokashen.com",
+              components.port == nil || components.port == 443,
+              let url = components.url else {
             throw LocationShareServiceError.invalidShareURL
         }
         return url
     }
+
+    #if DEBUG
+    static func localBackendComponents(_ url: URL) -> URLComponents? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "http",
+              let host = components.host?.lowercased(),
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil,
+              components.path.isEmpty || components.path == "/" else { return nil }
+        if host == "localhost" || host.hasSuffix(".local") { return components }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        let octets = parts.compactMap { Int($0) }
+        guard octets.count == 4, octets.allSatisfy({ (0...255).contains($0) }) else { return nil }
+        let isPrivate = octets[0] == 10 || octets[0] == 127 ||
+            (octets[0] == 172 && (16...31).contains(octets[1])) ||
+            (octets[0] == 192 && octets[1] == 168)
+        return isPrivate ? components : nil
+    }
+    #endif
 
     static func isValidToken(_ token: String) -> Bool {
         guard (1...256).contains(token.utf8.count) else { return false }

@@ -1,6 +1,6 @@
 # iOS Location Web Parity Plan
 
-**Last updated:** December 28, 2026, 5:29 PM EST
+**Last updated:** December 28, 2026, 7:20 PM EST
 **Status:** Phases 1–6 have implementation and focused simulator test coverage. Phase 1 contracts and request/response clearing behavior are implemented. Phase 2 photo-first creation and web field payload support are implemented. Phase 3 editing, Phase 4 photo management, Phase 5 owner/public/follower detail projections, and Phase 6 sharing are implemented. Live backend mutations, physical-device, web/iOS round-trip, privacy/revocation/expiry, accessibility and manual acceptance remain under Phase 7 verification. Friend-only contact/detail fields remain unsupported until a server contract exists.
 
 ## Goal and scope
@@ -73,14 +73,14 @@ The iOS notes describe current implementation, not completed parity.
 | Shared contacts | Not in current forms | If returned and authorized | Name, role, email, phone and notes; do not infer availability from an absent or redacted response. |
 | Creator, dates and IDs | Not editable fields | Saved-by, created, modified, saved, location ID and place ID where returned | Owner models retain separate created, modified and per-save dates; detail UI and other response paths still need review. Avoid confusing location and save identifiers. |
 | Photos | Add on create; add, caption, choose primary and stage deletion on edit | Gallery, captions, metadata, primary indicator | Max 25. Web edit caption control allows 100 characters; iOS edit currently only stages deletion. API response metadata differs by read path. |
-| Visibility | Managed through sharing rather than shared web form | Badge when known | `public`, `private`, `following`; policy and version determine audience and concurrency. iOS supports edit but needs current policy confirmation. |
+| Visibility | Managed through sharing rather than create or edit forms | Badge when known | `public`, `private`, `following`; iOS requires the current policy and a versioned save. New locations default to private; existing settings are preserved. |
 
 Create and edit present the same metadata fields in the same section order,
 subject to edit authorization and site-assessment availability. Create
 retains its add/remove tag controls and blocks saving while unadded tag text is
 present. Both title fields preserve changed over-limit input and block saving
-until it is shortened; unchanged legacy values remain preserved. Photo and
-visibility UI remain separate pending review.
+until it is shortened; unchanged legacy values remain preserved. Photo UI
+remains separate pending review.
 Both forms use the same graphical production-date picker with confirmation
 and clearing controls.
 Address and GPS editing is deferred: create selects a location, while edit
@@ -125,8 +125,8 @@ Visibility changes now check the server's policy and include the policy,
 save ID and version as preconditions. An unconfirmed change requires a fresh
 read and renewed selection, rather than automatically retrying. Link management
 blocks creation if the audience or availability is unconfirmed or an active
-link exists. A visibility save followed by an unconfirmed photo deletion
-reports partial success and requires a refresh.
+link exists. Visibility is now saved separately from the edit form and its
+photo-deletion operations.
 
 The follow-up adds explicit nullable-field and nested-assessment clearing,
 changed-value validation, and partial-save reporting for photo deletion
@@ -357,6 +357,13 @@ manual, device or cross-platform acceptance.
 
 - [x] Implement visibility guidance and create, share, list and revoke
       temporary links.
+- [x] Manage each saved location's audience in Sharing, with explicit saving
+      and confirmation that changing it revokes affected links. A failed or
+      unconfirmed change requires refresh and a new selection.
+- Debug builds connected to a local HTTP backend use that backend's
+  local-network address for local share links. These links are unencrypted and
+  require network access to the development server; release builds continue
+  to accept only canonical HTTPS share links.
 - [x] Decode anonymous previews and authorized full responses; previews do not
       require coordinates.
 - [x] Implement handling for private accounts/locations, revoked or expired
