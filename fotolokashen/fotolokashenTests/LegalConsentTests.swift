@@ -1,5 +1,6 @@
 @testable import fotolokashen
 import Foundation
+import SwiftUI
 import Synchronization
 import XCTest
 
@@ -426,6 +427,38 @@ extension LegalConsentTests {
 
         XCTAssertEqual(syncCount, 1)
         XCTAssertTrue(sut.isProtectedWorkAllowed(sut.requestContext()))
+    }
+
+    func testOnlyAReturnFromBackgroundRequiresRecheck() {
+        var gate = ForegroundRecheckGate()
+
+        XCTAssertFalse(gate.shouldRecheck(on: .active))
+        XCTAssertFalse(gate.shouldRecheck(on: .inactive))
+        XCTAssertFalse(gate.shouldRecheck(on: .active))
+        XCTAssertFalse(gate.shouldRecheck(on: .inactive))
+        XCTAssertFalse(gate.shouldRecheck(on: .background))
+        XCTAssertFalse(gate.shouldRecheck(on: .inactive))
+        XCTAssertTrue(gate.shouldRecheck(on: .active))
+        XCTAssertFalse(gate.shouldRecheck(on: .active))
+    }
+
+    func testRecheckKeepsOnlyAnAdmittedSessionOnScreen() {
+        var admission = ProtectedContentAdmission()
+        let session = UUID()
+        XCTAssertFalse(admission.showsContent(allowed: false, state: .checking, session: session))
+
+        admission.update(allowed: true, state: .allowed, session: session)
+        admission.update(allowed: false, state: .checking, session: session)
+        XCTAssertTrue(admission.showsContent(allowed: false, state: .checking, session: session))
+        XCTAssertFalse(admission.showsContent(allowed: false, state: .checking, session: UUID()))
+
+        for failure in [LegalConsentState.required, .unavailable] {
+            admission.update(allowed: true, state: .allowed, session: session)
+            XCTAssertFalse(admission.showsContent(allowed: false, state: failure, session: session))
+            admission.update(allowed: false, state: failure, session: session)
+            admission.update(allowed: false, state: .checking, session: session)
+            XCTAssertFalse(admission.showsContent(allowed: false, state: .checking, session: session))
+        }
     }
 
     func testForegroundPreparationSynchronouslyRevokesPriorContext() async throws {

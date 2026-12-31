@@ -112,7 +112,11 @@ yet been explicitly confirmed.
 ### Legal consent after sign-in
 
 Authenticated protected content is replaced by a non-dismissible consent screen until consent is
-allowed. Returning from the background closes the gate and triggers a recheck. The screen links to
+allowed. Returning from the background closes the gate and triggers a recheck. Becoming inactive
+without backgrounding (permission prompts, Control Center, incoming calls) does not.
+While a recheck runs, a session that was already allowed keeps its screens so unsaved work and the
+camera survive; service requests remain blocked. A result of required or unavailable replaces those
+screens with the consent screen. The screen links to
 the backend's `/terms` and `/privacy-policy`; opening either link does not indicate agreement.
 Both explicit toggles are required before **Agree and Continue** submits them together.
 
@@ -130,6 +134,9 @@ without manually closing a login sheet.
 
 **Additional physical-device checks not yet confirmed:**
 
+- Open the camera, pull down and close Control Center; the camera stays open.
+- Background and return during an unsaved create form; the form is still there.
+- Fresh install: allow and decline each first-login permission; the app stays usable.
 - Restore with and without saved credentials.
 - Expired-token refresh while online and offline; confirm the resulting session state and token retention.
 - Cancel browser login, retry, and deliver a late callback from the canceled attempt.

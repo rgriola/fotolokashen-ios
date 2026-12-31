@@ -1,66 +1,70 @@
-import AVFoundation
-import CoreLocation
-import Photos
 import SwiftUI
-import UserNotifications
 
-/// Permissions — shows iOS permission status for GPS, Camera, Photo Library, and Notifications.
-/// Tapping any row opens iOS Settings.app where the user can grant or revoke access.
+/// Permissions — shows iOS permission status for GPS, Camera and saving to Photos.
+/// Rows not yet asked show the system prompt; answered rows open iOS Settings.
 /// Profile → App Settings → Permissions
 struct PermissionsView: View {
 
-    @State private var locationStatus: CLAuthorizationStatus = .notDetermined
-    @State private var cameraStatus: AVAuthorizationStatus = .notDetermined
-    @State private var photoStatus: PHAuthorizationStatus = .notDetermined
-    @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var permissions = SystemPermissions()
+    @State private var states: [AppPermission: PermissionState] = [:]
 
     var body: some View {
         Form {
             Section {
-                PermissionRow(
+                row(
+                    .location,
                     icon: AppIcons.locationFill,
                     label: "Location (GPS)",
-                    description: "Used to show nearby locations on the map.",
-                    isGranted: locationStatus == .authorizedWhenInUse || locationStatus == .authorizedAlways
+                    description: "Used to show nearby locations on the map."
                 )
-                PermissionRow(
+                row(
+                    .camera,
                     icon: AppIcons.cameraFill,
                     label: "Camera",
-                    description: "Used to take photos for your profile and locations.",
-                    isGranted: cameraStatus == .authorized
+                    description: "Used to take photos for your profile and locations."
                 )
-                PermissionRow(
+                row(
+                    .photos,
                     icon: AppIcons.photoFill,
-                    label: "Photo Library",
-                    description: "Used to upload photos from your library.",
-                    isGranted: photoStatus == .authorized || photoStatus == .limited
-                )
-                PermissionRow(
-                    icon: AppIcons.bellFill,
-                    label: "Notifications",
-                    description: "Used to send alerts for followers and activity.",
-                    isGranted: notificationStatus == .authorized || notificationStatus == .provisional
+                    label: "Save to Photos",
+                    description: "Used to save photos you take to your library."
                 )
             } header: {
                 Text("App Permissions")
             } footer: {
-                Text("Tap any row to open iOS Settings where you can change permissions.")
+                Text("Choosing photos from your library doesn’t need permission.")
             }
         }
         .navigationTitle("Permissions")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { refreshPermissions() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { refreshPermissions() }
+        }
+    }
+
+    private func row(
+        _ permission: AppPermission, icon: String, label: String, description: String
+    ) -> some View {
+        let state = states[permission] ?? .notAsked
+        return PermissionRow(icon: icon, label: label, description: description, state: state) {
+            if state == .notAsked {
+                Task {
+                    await permissions.request(permission)
+                    refreshPermissions()
+                }
+            } else if let url = URL(string: UIApplication.openSettingsURLString) {
+                UIApplication.shared.open(url)
+            }
+        }
     }
 
     // MARK: - Refresh
 
     private func refreshPermissions() {
-        locationStatus = CLLocationManager().authorizationStatus
-        cameraStatus = AVCaptureDevice.authorizationStatus(for: .video)
-        photoStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        Task {
-            let settings = await UNUserNotificationCenter.current().notificationSettings()
-            await MainActor.run { notificationStatus = settings.authorizationStatus }
+        for permission in AppPermission.allCases {
+            states[permission] = permissions.state(of: permission)
         }
     }
 }
@@ -71,7 +75,26 @@ private struct PermissionRow: View {
     let icon: String
     let label: String
     let description: String
-    let isGranted: Bool
+    let state: PermissionState
+    let action: () -> Void
+
+    private var isGranted: Bool { state == .on }
+
+    private var statusText: String {
+        switch state {
+        case .notAsked: "Not asked"
+        case .on: "On"
+        case .off: "Off"
+        }
+    }
+
+    private var statusColor: Color {
+        switch state {
+        case .notAsked: .secondary
+        case .on: .green
+        case .off: .red
+        }
+    }
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .body) private var iconColumnWidth: CGFloat = 24
@@ -87,14 +110,14 @@ private struct PermissionRow: View {
     private var status: some View {
         HStack(spacing: 4) {
             Circle()
-                .fill(isGranted ? Color.green : Color.red)
+                .fill(statusColor)
                 .frame(width: 8, height: 8)
                 .accessibilityHidden(true)
 
-            Text(isGranted ? "On" : "Off")
+            Text(statusText)
                 .font(.subheadline)
                 .fontWeight(.medium)
-                .foregroundStyle(isGranted ? Color.green : Color.red)
+                .foregroundStyle(statusColor)
         }
     }
 
@@ -106,11 +129,7 @@ private struct PermissionRow: View {
     }
 
     var body: some View {
-        Button {
-            if let url = URL(string: UIApplication.openSettingsURLString) {
-                UIApplication.shared.open(url)
-            }
-        } label: {
+        Button(action: action) {
             Group {
                 if dynamicTypeSize >= .accessibility1 {
                     VStack(alignment: .leading, spacing: 8) {
@@ -157,8 +176,10 @@ private struct PermissionRow: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text("\(label), \(description)"))
-        .accessibilityValue(Text(isGranted ? "On" : "Off"))
-        .accessibilityHint("Opens iOS Settings to change permissions.")
+        .accessibilityValue(Text(statusText))
+        .accessibilityHint(state == .notAsked
+            ? "Asks for this permission."
+            : "Opens iOS Settings to change permissions.")
     }
 }
 

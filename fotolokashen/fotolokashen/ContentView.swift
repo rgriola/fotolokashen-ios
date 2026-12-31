@@ -545,7 +545,9 @@ struct LoggedInView: View {
             selectedTab = 0
         }
         // Deep link navigation
-        .task(id: deepLinkManager.pendingLocationId) {
+        // Keyed on consent too: a link can arrive while a recheck is running.
+        .task(id: [deepLinkManager.pendingLocationId.map { "\($0)" },
+                   String(describing: authService.legalConsentState)]) {
             guard let locationId = deepLinkManager.pendingLocationId,
                   authService.legalConsentState == .allowed,
                   !authService.isLoggingOut else { return }

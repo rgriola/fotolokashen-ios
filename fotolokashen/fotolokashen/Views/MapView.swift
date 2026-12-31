@@ -192,12 +192,13 @@ struct MapView: View {
         .task {
             await locationStore.fetchLocations()
         }
-        .task(id: scenePhase) {
+        .task(id: [scenePhase == .active, authService.legalConsentState == .allowed]) {
             guard scenePhase == .active else {
                 hideFriendLocations()
                 hideHandoff()
                 return
             }
+            guard authService.legalConsentState == .allowed else { return }
             friendsAccess.hide()
             isFriendsFeedActive = true
             processReadOnlyHandoff()
