@@ -307,7 +307,15 @@ nonisolated extension APIClient {
             context: options.requestContext
         )
         try await Self.validateConsent(options.requiresConsent, context: options.requestContext)
-        guard options.allowRetry else { throw APIError.unauthorized }
+        guard options.allowRetry else {
+            if options.retryingAfterRefresh {
+                await Self.reportFinalUnauthorized(
+                    options.requestContext,
+                    sentAccessToken: sentAccessToken
+                )
+            }
+            throw APIError.unauthorized
+        }
         try await Self.refreshForRetry(staleAccessToken: sentAccessToken, context: options.requestContext)
         try await Self.validateSession(
             authenticated: true,
@@ -322,6 +330,7 @@ nonisolated extension APIClient {
             body: retryOptions.body,
             authenticated: retryOptions.authenticated,
             allowRetry: retryOptions.allowRetry,
+            retryingAfterRefresh: true,
             useTransientSession: retryOptions.useTransientSession,
             requestContext: retryOptions.requestContext,
             isConsentProbe: retryOptions.isConsentProbe,

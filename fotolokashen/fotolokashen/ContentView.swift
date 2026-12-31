@@ -28,7 +28,6 @@ struct LoginView: View {
     @Environment(AuthService.self) private var authService
     @Environment(DeepLinkManager.self) private var deepLinkManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    var hasDeletionFailure = false
 
     // Native UI states for auth flow feedback
     @State private var showAwaitingVerification = false
@@ -79,8 +78,7 @@ struct LoginView: View {
                 authService.startLogin()
             }
         }
-        // Consume one notice at a time, leaving the others pending while the
-        // root deletion alert or another login notice is presented.
+        // Consume one notice at a time, leaving the others pending while another login notice is presented.
         .onChange(of: loginNoticeKey, initial: true) { _, key in
             guard !key.blocked, !key.presenting else { return }
             if key.awaitingVerification {
@@ -110,12 +108,11 @@ struct LoginView: View {
             pendingLoginAfterAlert = false
             authService.startLogin()
         }
-        .task(id: LoginErrorFocusKey(message: authService.errorMessage, blocked: hasDeletionFailure)) {
-            guard !hasDeletionFailure else { return }
+        .task(id: authService.errorMessage) {
             guard authService.errorMessage != nil,
                   authService.errorMessage != "You already have an account. Please log in." else { return }
             await Task.yield()
-            guard !Task.isCancelled, !hasDeletionFailure, authService.errorMessage != nil else { return }
+            guard !Task.isCancelled, authService.errorMessage != nil else { return }
             loginErrorFocused = true
         }
         // MARK: - Native Sheets & Alerts
@@ -158,12 +155,12 @@ struct LoginView: View {
 
     // Keep a tokenless verification pending until the browser login can actually start.
     private var canHandleVerification: Bool {
-        !hasDeletionFailure && deepLinkManager.emailVerified &&
+        deepLinkManager.emailVerified &&
             (deepLinkManager.autoLoginToken != nil || authService.canStartInteractiveAuth)
     }
 
     private var canStartPendingLogin: Bool {
-        pendingLoginAfterAlert && !hasDeletionFailure && authService.canStartInteractiveAuth
+        pendingLoginAfterAlert && authService.canStartInteractiveAuth
     }
 
     private struct LoginNoticeKey: Equatable {
@@ -177,7 +174,7 @@ struct LoginView: View {
 
     private var loginNoticeKey: LoginNoticeKey {
         LoginNoticeKey(
-            blocked: hasDeletionFailure || pendingLoginAfterAlert,
+            blocked: pendingLoginAfterAlert,
             presenting: loginSheetInFlight || showAwaitingVerification || showAwaitingPasswordReset ||
                 showAccountExistsAlert || showPasswordResetComplete,
             awaitingVerification: authService.awaitingVerification,
@@ -185,11 +182,6 @@ struct LoginView: View {
             passwordResetComplete: deepLinkManager.passwordResetComplete,
             accountExists: authService.errorMessage == "You already have an account. Please log in."
         )
-    }
-
-    private struct LoginErrorFocusKey: Equatable {
-        let message: String?
-        let blocked: Bool
     }
 
     private var loginContent: some View {

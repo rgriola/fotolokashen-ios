@@ -105,6 +105,15 @@ nonisolated final class APIClient: Sendable {
         tokenRefresher?.requireLegalConsent(for: context)
     }
 
+    @MainActor static func reportFinalUnauthorized(_ context: AuthRequestContext?, sentAccessToken: String?) {
+        guard let context, let refresher = tokenRefresher else { return }
+        refresher.handleRejectedRefresh(
+            APIError.unauthorized,
+            context: context,
+            staleAccessToken: sentAccessToken
+        )
+    }
+
     @MainActor static func sessionIsCurrent(_ context: AuthRequestContext?) -> Bool {
         guard let context else { return false }
         guard let refresher = tokenRefresher else { return false }
@@ -280,6 +289,7 @@ nonisolated final class APIClient: Sendable {
         body: B? = nil as String?,
         authenticated: Bool = true,
         allowRetry: Bool = true,
+        retryingAfterRefresh: Bool = false,
         useTransientSession: Bool = false,
         requestContext: AuthRequestContext? = nil,
         isConsentProbe: Bool = false,
@@ -370,6 +380,7 @@ nonisolated final class APIClient: Sendable {
             body: body,
             authenticated: authenticated,
             allowRetry: allowRetry,
+            retryingAfterRefresh: retryingAfterRefresh,
             useTransientSession: useTransientSession,
             requestContext: context,
             isConsentProbe: isConsentProbe,

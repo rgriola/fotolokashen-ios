@@ -98,7 +98,6 @@ struct AppRootView: View {
     @State private var publicShare: PendingPublicShare?
     @State private var publicShareSheetVisible = false
     @State private var shareMap = ShareMapFlow()
-    @State private var deletionFailure: ConsentDeletionFailure?
     @AccessibilityFocusState private var signInInstructionFocused: Bool
 
     var body: some View {
@@ -110,18 +109,15 @@ struct AppRootView: View {
             if authService.isRestoringInitialSession {
                 SessionRestorationView()
             } else if authService.isAuthenticated {
-                if showsProtectedContent && activeDeletionFailure == nil {
+                if showsProtectedContent {
                     AuthenticatedRootView()
                         .id(authService.sessionGeneration)
                 } else {
-                    LegalConsentView(
-                        hasDeletionFailure: activeDeletionFailure != nil,
-                        reportDeletionFailure: reportDeletionFailure
-                    )
+                    LegalConsentView()
                 }
             } else {
                 NavigationStack {
-                    LoginView(hasDeletionFailure: activeDeletionFailure != nil)
+                    LoginView()
                         .environment(deepLinkManager)
                 }
             }
@@ -157,9 +153,6 @@ struct AppRootView: View {
         }
         .onChange(of: admissionKey, initial: true) { _, key in
             admission.update(allowed: key.allowed, state: key.state, session: key.session)
-        }
-        .onChange(of: activeDeletionFailure != nil) { _, presented in
-            if !presented { presentPendingPublicShare() }
         }
         .onChange(of: authService.isRestoringInitialSession) { _, restoring in
             if !restoring { presentPendingPublicShare() }
@@ -215,11 +208,6 @@ struct AppRootView: View {
                 deepLinkManager.clearPendingShare()
             }
         }
-        .onChange(of: authService.authenticationIdentity) { _, identity in
-            if deletionFailure?.authenticationIdentity != identity {
-                deletionFailure = nil
-            }
-        }
         .task(id: consentRefreshKey) {
             guard hasSignedInSession, !authService.isLoggingOut else { return }
             await authService.refreshLegalConsent()
@@ -272,8 +260,6 @@ struct AppRootView: View {
         ) { alert in
             Button("OK") {
                 switch alert {
-                case .deletion(let failure):
-                    if deletionFailure?.id == failure.id { deletionFailure = nil }
                 case .share(let failure):
                     if shareMap.failure == failure { shareMap.failure = nil }
                 }
@@ -344,26 +330,12 @@ struct AppRootView: View {
     }
 
     private var canPresentPublicShare: Bool {
-        activeDeletionFailure == nil && !authService.isRestoringInitialSession &&
+        !authService.isRestoringInitialSession &&
             (!authService.isAuthenticated || canAccessProtectedContent)
-    }
-
-    private var activeDeletionFailure: ConsentDeletionFailure? {
-        guard let failure = deletionFailure,
-              failure.applies(to: authService.authenticationIdentity) else { return nil }
-        return failure
-    }
-
-    private func reportDeletionFailure(_ kind: ConsentDeletionFailure.Kind, generation: UUID) {
-        guard authService.isAuthenticated, generation == authService.sessionGeneration else { return }
-        deletionFailure = ConsentDeletionFailure(
-            kind: kind, authenticationIdentity: authService.authenticationIdentity
-        )
     }
 
     private var rootAlert: RootAlert? {
         guard scenePhase == .active, !publicShareSheetVisible else { return nil }
-        if let failure = activeDeletionFailure { return .deletion(failure) }
         if canPresentPublicShare, let failure = shareMap.failure { return .share(failure) }
         return nil
     }
@@ -467,45 +439,17 @@ private struct PendingPublicShare: Identifiable {
     let token: String
 }
 
-struct ConsentDeletionFailure {
-    enum Kind {
-        case unauthorized, failed, signOutFailed
-
-        var message: String {
-            switch self {
-            case .unauthorized:
-                "Your session needs to be renewed. Sign out if needed, then sign in again before deleting your account."
-            case .failed:
-                "Your account could not be deleted. Please try again."
-            case .signOutFailed:
-                "Your account was deleted, but local sign out could not be completed. If you are still signed in, please try Sign Out again."
-            }
-        }
-    }
-
-    let id = UUID()
-    let kind: Kind
-    let authenticationIdentity: UUID
-
-    func applies(to identity: UUID) -> Bool {
-        authenticationIdentity == identity
-    }
-}
-
 private enum RootAlert {
-    case deletion(ConsentDeletionFailure)
     case share(ShareMapFlow.Failure)
 
     var title: String {
         switch self {
-        case .deletion: "Account Deletion"
         case .share(let failure): failure.title
         }
     }
 
     var message: String {
         switch self {
-        case .deletion(let failure): failure.kind.message
         case .share(let failure): failure.message
         }
     }
