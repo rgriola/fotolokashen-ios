@@ -92,7 +92,8 @@ struct AppRootView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let deepLinkManager = DeepLinkManager.shared
-    @State private var hasAppearedOnce = false
+    @State private var recheckGate = ForegroundRecheckGate()
+    @State private var admission = ProtectedContentAdmission()
     @State private var foregroundRevision = 0
     @State private var publicShare: PendingPublicShare?
     @State private var publicShareSheetVisible = false
@@ -109,7 +110,7 @@ struct AppRootView: View {
             if authService.isRestoringInitialSession {
                 SessionRestorationView()
             } else if authService.isAuthenticated {
-                if canAccessProtectedContent && activeDeletionFailure == nil {
+                if showsProtectedContent && activeDeletionFailure == nil {
                     AuthenticatedRootView()
                         .id(authService.sessionGeneration)
                 } else {
@@ -153,6 +154,9 @@ struct AppRootView: View {
         }
         .onChange(of: canAccessProtectedContent) { _, allowed in
             if allowed { presentPendingPublicShare() }
+        }
+        .onChange(of: admissionKey, initial: true) { _, key in
+            admission.update(allowed: key.allowed, state: key.state, session: key.session)
         }
         .onChange(of: activeDeletionFailure != nil) { _, presented in
             if !presented { presentPendingPublicShare() }
@@ -291,19 +295,13 @@ struct AppRootView: View {
             _ = handleDeepLink(url)
         }
         .onChange(of: scenePhase, initial: true) { _, newPhase in
+            let returnedFromBackground = recheckGate.shouldRecheck(on: newPhase)
             if newPhase == .active {
                 if let pin = shareMap.pin {
                     shareMap.removeExpiredPin(id: pin.id)
                 }
-                // Skip the first activation — AuthService.init() already checked auth.
-                // Only re-check when returning from background.
-                guard hasAppearedOnce else {
-                    hasAppearedOnce = true
-                    #if DEBUG
-                    LaunchTimer.mark("Scene became active (initial — skipping duplicate checkAuthStatus)")
-                    #endif
-                    return
-                }
+                // AuthService.init() already checked auth at launch.
+                guard returnedFromBackground else { return }
                 #if DEBUG
                 LaunchTimer.mark("Scene became active (from background) — re-checking auth")
                 #endif
@@ -326,6 +324,23 @@ struct AppRootView: View {
         hasSignedInSession && !authService.isLoggingOut &&
             !authService.accountActionInProgress &&
             authService.legalConsentState == .allowed
+    }
+
+    private var showsProtectedContent: Bool {
+        !authService.isLoggingOut && !authService.accountActionInProgress &&
+            admission.showsContent(
+                allowed: canAccessProtectedContent,
+                state: authService.legalConsentState,
+                session: authService.sessionGeneration
+            )
+    }
+
+    private var admissionKey: AdmissionKey {
+        AdmissionKey(
+            allowed: canAccessProtectedContent,
+            state: authService.legalConsentState,
+            session: authService.sessionGeneration
+        )
     }
 
     private var canPresentPublicShare: Bool {
@@ -407,6 +422,12 @@ struct AppRootView: View {
         deepLinkManager.clearPendingShare()
         shareMap.cancel()
         publicShare = PendingPublicShare(token: token)
+    }
+
+    private struct AdmissionKey: Equatable {
+        let allowed: Bool
+        let state: LegalConsentState
+        let session: UUID
     }
 
     private struct ShareResolutionKey: Equatable {
@@ -495,10 +516,22 @@ private enum RootAlert {
 struct AuthenticatedRootView: View {
     private let deepLinkManager = DeepLinkManager.shared
     private let dataManager = DataManager.shared
+    @AppStorage("hasCompletedPermissionsOnboarding") private var hasCompletedPermissions = false
+    @State private var permissions = SystemPermissions()
 
     var body: some View {
         let storeRecoveryMessage = dataManager.storeRecoveryMessage
-        LoggedInView()
+        // Replaces the tabs rather than covering them, so no camera, map or
+        // deep-link presentation can compete with the system prompts.
+        Group {
+            if !hasCompletedPermissions && permissions.hasUnaskedPermission {
+                PermissionsOnboardingView(permissions: permissions) {
+                    hasCompletedPermissions = true
+                }
+            } else {
+                LoggedInView()
+            }
+        }
             .environment(deepLinkManager)
             .modelContainer(dataManager.modelContainer)
             .alert(

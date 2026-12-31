@@ -57,4 +57,28 @@ iOS showed a warning in Edit Location Details >  Message : Updating Photos (long
 iOS did not crash but the UI would not activate the save button after making a "Set Primary Photo" selector. In this state I opened the Add Photos button then immediately closed it and this activated the Save button - but I did not add any photos. then I scrolled and the Save button activation reverted to unavailabe.  This is the production app on the production server.  Also Primary Photo is not being picked up in location display.  Please trace.   
 
 
-Location Details - full screen display updates but the My Spots list UI does not after save. 
+Location Details - full screen display still shows random first photo.
+
+Permissions Set up. 
+
+
+>> Auth Issues
+- On Reset Password - users will tap the "Reset Password" submit button. Lets kill sumbit  buttons until the user inputs.
+
+- Reset Link in iOS took user out of iOS app sheet. 
+
+- iOS tour took user to Webapp.
+
+- Kill Tour replace with video
+
+-- iOs UI needs to refresh on taps. 
+- The Friends Request does not ungate friends the approver still needs to follow the person. 
+- Map needs refreshing when users follow each other. 
+
+
+- iOS Camera Dies on first launch. Permissions issues kill the camera repeatedly. 
+
+
+
+- Site Survey Map
+

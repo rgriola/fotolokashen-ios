@@ -7,6 +7,7 @@ struct PublicProfileView: View {
     let username: String
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(AuthService.self) private var authService
     private let followService = FollowService.shared
     @State private var profile: PublicUser?
     @State private var followStatus: FollowStatus?
@@ -50,11 +51,12 @@ struct PublicProfileView: View {
         .task {
             await loadProfile()
         }
-        .task(id: scenePhase) {
+        .task(id: [scenePhase == .active, authService.legalConsentState == .allowed]) {
             guard scenePhase == .active else {
                 locationAccess.hide()
                 return
             }
+            guard authService.legalConsentState == .allowed else { return }
             while !Task.isCancelled {
                 let request = Task {
                     await locationAccess.check(username: username)

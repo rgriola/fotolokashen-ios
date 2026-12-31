@@ -68,11 +68,12 @@ struct LocationListView: View {
             await locationStore.fetchLocations()
             await loadGroups()
         }
-        .task(id: scenePhase) {
+        .task(id: [scenePhase == .active, authService.legalConsentState == .allowed]) {
             guard scenePhase == .active else {
                 listViewModel.hideSocialLocations()
                 return
             }
+            guard authService.legalConsentState == .allowed else { return }
             listViewModel.activate()
             while !Task.isCancelled {
                 let request = Task { await listViewModel.refreshEnabledSources() }

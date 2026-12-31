@@ -2,6 +2,25 @@
 
 All notable changes to Fotolokashen iOS are documented in this file.
 
+## [Unreleased] - Permissions
+
+Updated December 31, 2026, 15:50 EST.
+
+### Fixed
+
+- The camera and other open screens no longer close and return to the map after a permission prompt or Control Center. Consent is rechecked only after a real trip to the background, and allowed screens stay in place while it runs.
+- The location editor no longer closes when the app is only inactive. It still closes after backgrounding.
+- Profile → Permissions reported Photos as Off when save-only access had been granted.
+
+### Added
+
+- A one-time first-login screen that requests Camera, Save to Photos and Location (While Using), in that order.
+- Profile → Permissions distinguishes “Not asked” (shows the system prompt) from “Off” (opens Settings).
+
+### Removed
+
+- The inactive Notifications row in Profile → Permissions. Push notifications are a follow-up.
+
 ## [Unreleased] - Location web parity
 
 Updated December 25, 2026.
