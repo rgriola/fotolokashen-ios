@@ -1,0 +1,84 @@
+//
+//  LocationDraftContent.swift
+//  fotolokashen
+//
+//  Codable snapshot of an unsaved Create Location form.
+//
+
+import CoreLocation
+import Foundation
+
+nonisolated struct DraftCoordinate: Codable, Equatable {
+    var latitude: Double
+    var longitude: Double
+    var altitude: Double
+
+    init(_ location: CLLocation) {
+        latitude = location.coordinate.latitude
+        longitude = location.coordinate.longitude
+        altitude = location.altitude
+    }
+
+    var location: CLLocation {
+        CLLocation(
+            coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
+            altitude: altitude,
+            horizontalAccuracy: 0,
+            verticalAccuracy: 0,
+            timestamp: Date()
+        )
+    }
+}
+
+nonisolated struct LocationDraftForm: Codable, Equatable {
+    var name = ""
+    var type = "BROLL"
+    var productionNotes = ""
+    var tags: [String] = []
+    var tagInput = ""
+    var parking = ""
+    var entryPoint = ""
+    var access = ""
+    var operatingHours = ""
+    var contactPerson = ""
+    var contactPhone = ""
+    var permitCostText = "0.00"
+    var restrictions = ""
+    var assessmentLighting = ""
+    var assessmentPower = ""
+    var assessmentFacilities = ""
+    var assessmentCamera = ""
+    var assessmentLodging = ""
+    var productionDate: Date?
+    var hasProductionDate = false
+    var selectedCoordinate: DraftCoordinate?
+    var photoCoordinate: DraftCoordinate?
+    var address: GeocodedAddress?
+
+    /// True when the user typed or chose something worth keeping without photos.
+    var hasUserInput: Bool {
+        let text = [
+            name, productionNotes, tagInput, parking, entryPoint, access, operatingHours,
+            contactPerson, contactPhone, restrictions, assessmentLighting, assessmentPower,
+            assessmentFacilities, assessmentCamera, assessmentLodging
+        ]
+        return text.contains { !$0.isEmpty } || !tags.isEmpty || hasProductionDate
+            || permitCostText != "0.00" || type != "BROLL"
+    }
+}
+
+nonisolated struct LocationDraftPhoto: Codable, Equatable, Identifiable {
+    let id: UUID
+    var source: PhotoSource
+    var exif: EXIFMetadata?
+    var caption: String?
+}
+
+nonisolated struct LocationDraftContent: Codable, Equatable {
+    var form: LocationDraftForm
+    var photos: [LocationDraftPhoto]
+
+    var isWorthKeeping: Bool {
+        !photos.isEmpty || form.hasUserInput
+    }
+}

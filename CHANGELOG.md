@@ -2,6 +2,21 @@
 
 All notable changes to Fotolokashen iOS are documented in this file.
 
+## [Unreleased] - Location drafts
+
+Updated December 31, 2026, 16:50 EST.
+
+### Added
+
+- The create-location form and its photos are saved on the device as you work. Resume or delete a draft from the launch prompt or the Drafts row on Spots.
+- Cancel now asks whether to keep or delete the draft.
+- Drafts are visible only to their creator and are deleted with the account.
+
+### Fixed
+
+- Losing signal no longer closes open screens when consent can't be rechecked. A banner offers Retry.
+- The notification settings no longer promise activity emails that aren't sent.
+
 ## [Unreleased] - Permissions
 
 Updated December 31, 2026, 15:50 EST.

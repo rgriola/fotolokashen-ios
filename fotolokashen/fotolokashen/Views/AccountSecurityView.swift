@@ -181,7 +181,9 @@ struct AccountSecurityView: View {
     private func deleteAccount() async {
         isDeletingAccount = true
         do {
+            let ownerId = authService.currentUser?.id
             try await UserService.shared.deleteAccount()
+            if let ownerId { LocationDraftStore.shared.deleteAll(ownerId: ownerId) }
             LocationStore.shared.clear()
             try? KeychainService.shared.clearTokens()
             authService.isAuthenticated = false

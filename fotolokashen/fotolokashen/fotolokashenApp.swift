@@ -113,6 +113,11 @@ struct AppRootView: View {
                 if showsProtectedContent && activeDeletionFailure == nil {
                     AuthenticatedRootView()
                         .id(authService.sessionGeneration)
+                        .safeAreaInset(edge: .top, spacing: 0) {
+                            if authService.legalConsentState == .unavailable {
+                                unverifiedAccountBanner
+                            }
+                        }
                 } else {
                     LegalConsentView(
                         hasDeletionFailure: activeDeletionFailure != nil,
@@ -229,6 +234,11 @@ struct AppRootView: View {
                   networkMonitor.isConnected else { return }
             await SyncService.shared.syncAll()
         }
+        .onChange(of: networkMonitor.isConnected) { _, connected in
+            if connected && authService.legalConsentState == .unavailable {
+                retryConsentCheck()
+            }
+        }
         .task(id: showShareSignInInstruction) {
             guard showShareSignInInstruction else { return }
             await Task.yield()
@@ -314,6 +324,25 @@ struct AppRootView: View {
                 authService.checkAuthStatus()
             }
         }
+    }
+
+    private var unverifiedAccountBanner: some View {
+        HStack(spacing: 12) {
+            Text("Can't verify your account. Online features are paused.")
+                .font(.footnote)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Retry") { retryConsentCheck() }
+                .font(.footnote.weight(.semibold))
+                .tint(.brand)
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    private func retryConsentCheck() {
+        guard hasSignedInSession, !authService.isLoggingOut else { return }
+        Task { await authService.refreshLegalConsent() }
     }
 
     private var hasSignedInSession: Bool {

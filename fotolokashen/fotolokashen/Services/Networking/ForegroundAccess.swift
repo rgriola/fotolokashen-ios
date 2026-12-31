@@ -21,19 +21,20 @@ struct ForegroundRecheckGate {
 }
 
 /// Keeps an already admitted session's screens alive while consent is being
-/// rechecked, so unsaved work survives. Service requests stay blocked meanwhile.
+/// rechecked or can't be verified (no signal), so unsaved work survives.
+/// Service requests stay blocked meanwhile.
 struct ProtectedContentAdmission {
     private var admittedSession: UUID?
 
     mutating func update(allowed: Bool, state: LegalConsentState, session: UUID) {
         if allowed {
             admittedSession = session
-        } else if state != .checking {
+        } else if state != .checking && state != .unavailable {
             admittedSession = nil
         }
     }
 
     func showsContent(allowed: Bool, state: LegalConsentState, session: UUID) -> Bool {
-        allowed || (state == .checking && admittedSession == session)
+        allowed || ((state == .checking || state == .unavailable) && admittedSession == session)
     }
 }

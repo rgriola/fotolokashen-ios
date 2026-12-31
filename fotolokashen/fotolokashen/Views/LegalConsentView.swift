@@ -385,7 +385,9 @@ struct LegalConsentView: View {
             // do not enter AccountSecurityView or load a protected profile.
             let context = authService.requestContext()
             guard context.session == generation else { return }
+            let ownerId = authService.currentUser?.id
             try await UserService.shared.deleteAccount(context: context)
+            if let ownerId { LocationDraftStore.shared.deleteAll(ownerId: ownerId) }
             guard generation == authService.sessionGeneration else { return }
             let logoutGeneration = await authService.logout(expectedGeneration: generation)
             if !Task.isCancelled, let logoutGeneration,
