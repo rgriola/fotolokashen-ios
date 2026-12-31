@@ -156,7 +156,7 @@ struct LocationDetailView: View {
         Group {
             if isReadOnly || viewModel.hasVerifiedSavedLocationAccess {
                 detailContent
-            } else if viewModel.isLoadingDetails {
+            } else if viewModel.isLoadingDetails || authService.legalConsentState == .checking {
                 ProgressView("Verifying location access…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -182,8 +182,12 @@ struct LocationDetailView: View {
             gallerySession = nil
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
-            if phase != .active {
+            // Revoking owner access closes the editor, so permission prompts
+            // and Control Center (inactive) must not trigger it.
+            if phase == .background {
                 viewModel.invalidateSavedLocationAccess()
+            }
+            if phase != .active {
                 viewModel.invalidateReadOnlyProjection()
             }
         }
@@ -214,7 +218,8 @@ struct LocationDetailView: View {
         }
         .task(id: projectionRefreshTaskID) {
             guard !isReadOnly else { return }
-            guard scenePhase == .active, !Task.isCancelled else { return }
+            guard scenePhase == .active, authService.legalConsentState == .allowed,
+                  !Task.isCancelled else { return }
             viewModel.activateSavedLocationAccessRefresh()
             while !Task.isCancelled {
                 await viewModel.loadUserSaveDetails()
@@ -454,8 +459,8 @@ extension LocationDetailView {
             await viewModel.loadPhotos()
             await viewModel.maintainPhotoURLsUntilCancelled()
         }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
+        .task(id: [scenePhase == .active, authService.legalConsentState == .allowed]) {
+            guard scenePhase == .active, authService.legalConsentState == .allowed else { return }
             await viewModel.refreshExpiredPhotos()
         }
     }
