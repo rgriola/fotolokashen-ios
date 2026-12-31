@@ -1,6 +1,6 @@
 # iOS Authentication Flow
 
-Updated December 1, 2026, 12:36 EST.
+Updated December 31, 2026, 17:56 EST.
 
 > How the Fotolokashen iOS app authenticates via OAuth 2.0 PKCE, handles email verification, and manages deep links.
 >
@@ -101,9 +101,10 @@ yet been explicitly confirmed.
 
 - Initial session restoration gates interactive authentication. Keychain read/access failures are
   not treated as missing credentials and preserve the existing session state.
-- If refresh fails because of a network/server problem, stored tokens are retained; the user stays
-  authenticated only when the cached access token is still unexpired. Unrecoverable auth failures
-  clear credentials and the authenticated user state.
+- If refresh fails because of a network/server problem or malformed response, stored tokens are
+  retained and the session remains authenticated even when the cached access token is expired,
+  while consent remains closed and retry continues. Unrecoverable auth failures clear credentials
+  and the authenticated user state.
 - Interactive authentication can start only after restoration finishes, while signed out, and when
   no auth loading, browser attempt, or email-verification operation is active.
 - Browser completion is owned by its specific active attempt. Stale completions and external OAuth
@@ -119,8 +120,10 @@ Both explicit toggles are required before **Agree and Continue** submits them to
 The consent state is checking, required, allowed, or unavailable. Missing consent values require
 agreement; missing profile fields or a failed check make consent unavailable. A server rejection
 requiring current terms also returns the state to required. Unavailable offers Retry without signing
-the user out; Sign Out and Delete Account remain available. See [API.md](API.md#legal-consent)
-for the checks and endpoint contract.
+the user out; only Sign Out is available on the legal screen. Account deletion is in Profile >
+Settings. A definitive 401 after the refresh-and-retry flow invokes session cleanup and displays a
+sign-in message. Transient, server, and malformed-response failures preserve the session and leave a
+retryable consent gate. See [API.md](API.md#legal-consent) for the checks and endpoint contract.
 
 **Login sheet regression check:** On 2026-12-01, login and logout were tested on
 a physical device; the login sheet did not remain over the map. After changes to

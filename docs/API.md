@@ -59,10 +59,14 @@ Authorization: Bearer <access_token>
   profile and probe. It also rechecks after a failed or invalid submission response; the
   recheck must allow consent before protected access opens.
 - A `403` response with JSON code `TERMS_ACCEPTANCE_REQUIRED` closes the current consent
-  gate and marks agreement required; other check failures make consent unavailable. The local
-  authenticated-request guard blocks protected requests until consent is allowed, except
+  gate and marks agreement required. Transient or malformed-response failures make consent
+  unavailable; a final `401` after refresh and retry invalidates the current session and routes
+  to sign-in. The local authenticated-request guard blocks protected requests until
+  consent is allowed, except
   `GET /api/v1/users/me`, `POST /api/onboarding/accept-terms`,
   `DELETE /api/auth/delete-account`, and the explicit probe above.
+- **December 31, 2026, 17:56 EST:** The legal screen offers **Sign Out**, not **Delete Account**.
+  Account deletion is available in **Profile > Settings**.
 - **Verified startup presentation — December 13, 2026 12:42 EST:** During profile/probe
   checking, iOS presents neutral loading rather than acceptance text. If consent status is
   unavailable, it presents retry and account actions without treating the failure as missing

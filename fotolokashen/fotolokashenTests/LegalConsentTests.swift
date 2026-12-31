@@ -321,6 +321,111 @@ final class LegalConsentTests: XCTestCase {
         try assertCredentialsPreserved()
     }
 
+    func testRepeatedProfile401AfterRefreshClearsExpiredSession() async throws {
+        await makeSignedInService()
+        try saveCredentials()
+        ConsentURLProtocol.configure(profileResponse: .init(status: 401, body: "{}"))
+        let originalGeneration = sut.sessionGeneration
+
+        await sut.refreshLegalConsent()
+
+        XCTAssertEqual(ConsentURLProtocol.paths.filter { $0 == "/api/auth/oauth/token" }.count, 1)
+        XCTAssertEqual(ConsentURLProtocol.paths.filter { $0 == "/api/v1/users/me" }.count, 2)
+        XCTAssertFalse(sut.isAuthenticated)
+        XCTAssertNotEqual(sut.sessionGeneration, originalGeneration)
+        XCTAssertNil(try KeychainService.shared.getAccessToken())
+        XCTAssertNil(try KeychainService.shared.getRefreshToken())
+        XCTAssertNil(sut.currentUser)
+        XCTAssertFalse(sut.isProtectedWorkAllowed(sut.requestContext()))
+        XCTAssertEqual(sut.errorMessage, "Your session has expired. Please log in again.")
+    }
+
+    func testRepeatedConsentProbe401AfterRefreshClearsExpiredSession() async throws {
+        await makeSignedInService()
+        try saveCredentials()
+        ConsentURLProtocol.configure(probe: .init(status: 401, body: "{}"))
+        let originalGeneration = sut.sessionGeneration
+
+        await sut.refreshLegalConsent()
+
+        XCTAssertEqual(ConsentURLProtocol.paths.filter { $0 == "/api/auth/oauth/token" }.count, 1)
+        XCTAssertEqual(ConsentURLProtocol.paths.filter { $0 == "/api/v1/users/me" }.count, 1)
+        XCTAssertEqual(ConsentURLProtocol.paths.filter { $0 == "/api/locations" }.count, 2)
+        XCTAssertFalse(sut.isAuthenticated)
+        XCTAssertNotEqual(sut.sessionGeneration, originalGeneration)
+        XCTAssertNil(try KeychainService.shared.getAccessToken())
+        XCTAssertNil(try KeychainService.shared.getRefreshToken())
+        XCTAssertNil(sut.currentUser)
+        XCTAssertFalse(sut.isProtectedWorkAllowed(sut.requestContext()))
+        XCTAssertEqual(sut.errorMessage, "Your session has expired. Please log in again.")
+    }
+
+    func testMalformedProfileResponseKeepsCredentialsAndCanBeRetried() async throws {
+        await makeSignedInService()
+        try saveCredentials()
+        ConsentURLProtocol.configure(profileResponse: .init(status: 200, body: "{}"))
+
+        await sut.refreshLegalConsent()
+
+        XCTAssertEqual(sut.legalConsentState, .unavailable)
+        XCTAssertFalse(sut.isProtectedWorkAllowed(sut.requestContext()))
+        try assertCredentialsPreserved()
+
+        ConsentURLProtocol.configure(profile: ConsentURLProtocol.acceptedProfile)
+        await sut.refreshLegalConsent()
+
+        XCTAssertEqual(sut.legalConsentState, .allowed)
+        XCTAssertTrue(sut.isProtectedWorkAllowed(sut.requestContext()))
+        try assertCredentialsPreserved()
+    }
+
+    func testFinalUnauthorizedResponseCannotClearReplacementSession() async throws {
+        await makeSignedInService()
+        try saveCredentials()
+        ConsentURLProtocol.configure(profileResponse: .init(status: 401, body: "{}"))
+
+        let refreshStarted = expectation(description: "Token refresh started")
+        let refreshRelease = ConsentURLProtocol.holdNext(
+            "/api/auth/oauth/token",
+            started: refreshStarted
+        )
+        defer { refreshRelease.release() }
+        let check = Task { await self.sut.refreshLegalConsent() }
+        await fulfillment(of: [refreshStarted], timeout: 2)
+
+        let retryStarted = expectation(description: "Profile retry started")
+        let retryRelease = ConsentURLProtocol.holdNext(
+            "/api/v1/users/me",
+            started: retryStarted
+        )
+        defer { retryRelease.release() }
+        refreshRelease.release()
+        await fulfillment(of: [retryStarted], timeout: 2)
+
+        let replacementJSON = """
+            {"access_token":"replacement-access","refresh_token":"replacement-refresh",
+             "token_type":"Bearer","expires_in":604800,"scope":"read",
+             "user":{"id":2,"email":"replacement@example.com","username":"replacement"}}
+            """
+        let replacementResponse = try JSONDecoder().decode(
+            TokenResponse.self,
+            from: Data(replacementJSON.utf8)
+        )
+        try KeychainService.shared.saveToken(OAuthToken(from: replacementResponse))
+        sut.advanceSessionGeneration()
+        sut.isAuthenticated = true
+        let replacementGeneration = sut.sessionGeneration
+
+        retryRelease.release()
+        await check.value
+
+        XCTAssertEqual(sut.sessionGeneration, replacementGeneration)
+        XCTAssertTrue(sut.isAuthenticated)
+        XCTAssertEqual(try KeychainService.shared.getAccessToken(), "replacement-access")
+        XCTAssertEqual(try KeychainService.shared.getRefreshToken(), "replacement-refresh")
+        XCTAssertNotEqual(sut.errorMessage, "Your session has expired. Please log in again.")
+    }
+
     func testCurrentContextConsent403RevokesPreviouslyAllowedConsentButOther403DoesNot() async throws {
         await makeSignedInService()
         try saveCredentials()

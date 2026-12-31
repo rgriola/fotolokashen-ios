@@ -21,6 +21,7 @@ nonisolated struct APIRequestOptions<Body: Encodable & Sendable>: Sendable {
     let body: Body?
     let authenticated: Bool
     var allowRetry: Bool
+    let retryingAfterRefresh: Bool
     let useTransientSession: Bool
     let requestContext: AuthRequestContext?
     let isConsentProbe: Bool

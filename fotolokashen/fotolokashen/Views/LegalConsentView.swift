@@ -6,18 +6,13 @@ import SwiftUI
 struct LegalConsentView: View {
     @Environment(AuthService.self) private var authService
 
-    let hasDeletionFailure: Bool
-    let reportDeletionFailure: (ConsentDeletionFailure.Kind, UUID) -> Void
-
     @State private var agreesToTerms = false
     @State private var agreesToPrivacy = false
     @State private var operation: Operation?
     @State private var operationStartedFromRequired = false
     @State private var feedback: String?
     @State private var showingSignOutConfirmation = false
-    @State private var showingDeleteConfirmation = false
     @State private var confirmationContext: ConfirmationContext?
-    @State private var focusAfterDeletionFailure: FocusElement?
     @AccessibilityFocusState private var focusedElement: FocusElement?
 
     private struct ConfirmationContext {
@@ -26,7 +21,7 @@ struct LegalConsentView: View {
     }
 
     private enum Operation: Equatable {
-        case accept, retry, signOut, deleteAccount
+        case accept, retry, signOut
     }
 
     enum Presentation: Equatable {
@@ -34,13 +29,12 @@ struct LegalConsentView: View {
     }
 
     private enum FocusElement: Hashable {
-        case introduction, checking, status, progress, feedback, signOut, deleteAccount
+        case introduction, checking, status, progress, feedback, signOut
     }
 
     private struct FocusKey: Equatable {
         let consentState: LegalConsentState
         let operation: Operation?
-        let hasDeletionFailure: Bool
         let isLoggingOut: Bool
         let feedback: String?
     }
@@ -70,7 +64,7 @@ struct LegalConsentView: View {
     }
 
     private var busy: Bool {
-        operation != nil || authService.isLoggingOut || hasDeletionFailure
+        operation != nil || authService.isLoggingOut
     }
 
     private var showsLegalContent: Bool {
@@ -188,19 +182,6 @@ struct LegalConsentView: View {
                 }
                 .accessibilityFocused($focusedElement, equals: .signOut)
                 .accessibilityIdentifier("consent.signOutButton")
-                Button(role: .destructive) {
-                    confirmationContext = ConfirmationContext(
-                        consentState: authService.legalConsentState,
-                        sessionGeneration: authService.sessionGeneration
-                    )
-                    showingDeleteConfirmation = true
-                } label: {
-                    Text("Delete Account")
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityFocused($focusedElement, equals: .deleteAccount)
-                .accessibilityIdentifier("consent.deleteAccountButton")
             }
             .disabled(busy)
         }
@@ -231,44 +212,18 @@ struct LegalConsentView: View {
                 Button("Sign Out", role: .destructive) { beginAccountOperation(.signOut) }
                 Button("Cancel", role: .cancel) {}
             }
-            .alert("Delete Account", isPresented: $showingDeleteConfirmation) {
-                Button("Cancel", role: .cancel) {}
-                Button("Delete Permanently", role: .destructive) { beginAccountOperation(.deleteAccount) }
-            } message: {
-                Text("Your account, all locations, photos, and data will be permanently removed. Media removal is queued and may take additional time. This cannot be undone.")
-            }
-            .onChange(of: hasDeletionFailure, initial: true) { _, hasFailure in
-                if hasFailure, focusAfterDeletionFailure == nil {
-                    // A failure may already be pending when this view is created.
-                    focusAfterDeletionFailure = .deleteAccount
-                }
-            }
             .task(id: FocusKey(
                 consentState: authService.legalConsentState,
                 operation: operation,
-                hasDeletionFailure: hasDeletionFailure,
                 isLoggingOut: authService.isLoggingOut,
                 feedback: feedback
             )) {
                 await Task.yield()
-                guard !Task.isCancelled, !hasDeletionFailure else { return }
+                guard !Task.isCancelled else { return }
                 if operation != nil {
                     focusedElement = .progress
                 } else if checking {
                     focusedElement = .checking
-                } else if let target = focusAfterDeletionFailure {
-                    guard !authService.isLoggingOut else { return }
-                    // Let the root alert's dismissal transition finish first.
-                    do {
-                        try await Task.sleep(for: .milliseconds(300))
-                    } catch {
-                        return
-                    }
-                    guard !Task.isCancelled, !hasDeletionFailure, operation == nil,
-                          !authService.isLoggingOut, focusAfterDeletionFailure == target,
-                          !showingSignOutConfirmation, !showingDeleteConfirmation else { return }
-                    focusedElement = target
-                    focusAfterDeletionFailure = nil
                 } else if feedback != nil {
                     focusedElement = .feedback
                 } else {
@@ -280,18 +235,14 @@ struct LegalConsentView: View {
                 guard let operation else { return }
                 // Account operations have their own task, started synchronously
                 // with the service gate, not tied to this view's lifetime.
-                guard operation != .signOut, operation != .deleteAccount else { return }
+                guard operation != .signOut else { return }
                 await perform(operation, generation: authService.sessionGeneration)
             }
             .onChange(of: showingSignOutConfirmation) { _, showing in
                 if !showing { restoreFocusAfterConfirmation(to: .signOut) }
             }
-            .onChange(of: showingDeleteConfirmation) { _, showing in
-                if !showing { restoreFocusAfterConfirmation(to: .deleteAccount) }
-            }
             .onChange(of: authService.legalConsentState) { _, _ in
                 showingSignOutConfirmation = false
-                showingDeleteConfirmation = false
             }
             .onChange(of: authService.sessionGeneration) { _, _ in
                 // Agreement is always explicit and local to the current session.
@@ -299,7 +250,6 @@ struct LegalConsentView: View {
                 agreesToPrivacy = false
                 feedback = nil
                 showingSignOutConfirmation = false
-                showingDeleteConfirmation = false
             }
         }
     }
@@ -323,7 +273,6 @@ struct LegalConsentView: View {
         case .accept: "Submitting your agreement…"
         case .retry: "Retrying consent check…"
         case .signOut: "Signing out…"
-        case .deleteAccount: "Deleting account…"
         }
     }
 
@@ -341,8 +290,6 @@ struct LegalConsentView: View {
             await retryConsent(generation: generation)
         case .signOut:
             await signOut(generation: generation)
-        case .deleteAccount:
-            await deleteAccount(generation: generation)
         }
     }
 
@@ -379,31 +326,6 @@ struct LegalConsentView: View {
         }
     }
 
-    private func deleteAccount(generation: UUID) async {
-        do {
-            // The existing native deletion endpoint needs authentication only;
-            // do not enter AccountSecurityView or load a protected profile.
-            let context = authService.requestContext()
-            guard context.session == generation else { return }
-            try await UserService.shared.deleteAccount(context: context)
-            guard generation == authService.sessionGeneration else { return }
-            let logoutGeneration = await authService.logout(expectedGeneration: generation)
-            if !Task.isCancelled, let logoutGeneration,
-               logoutGeneration == authService.sessionGeneration, authService.isAuthenticated {
-                focusAfterDeletionFailure = .signOut
-                reportDeletionFailure(.signOutFailed, logoutGeneration)
-            }
-        } catch APIError.unauthorized {
-            guard !Task.isCancelled, generation == authService.sessionGeneration else { return }
-            focusAfterDeletionFailure = .signOut
-            reportDeletionFailure(.unauthorized, generation)
-        } catch {
-            guard !Task.isCancelled, generation == authService.sessionGeneration else { return }
-            focusAfterDeletionFailure = .deleteAccount
-            reportDeletionFailure(.failed, generation)
-        }
-    }
-
     private func beginAccountOperation(_ requestedOperation: Operation) {
         guard !checking, !busy, let id = authService.beginConsentAccountAction() else { return }
         let generation = authService.sessionGeneration
@@ -418,7 +340,7 @@ struct LegalConsentView: View {
         let context = confirmationContext
         Task { @MainActor in
             await Task.yield()
-            guard let context, !showingSignOutConfirmation, !showingDeleteConfirmation,
+            guard let context, !showingSignOutConfirmation,
                   !checking, !busy, authService.legalConsentState == context.consentState,
                   authService.sessionGeneration == context.sessionGeneration else { return }
             focusedElement = element
