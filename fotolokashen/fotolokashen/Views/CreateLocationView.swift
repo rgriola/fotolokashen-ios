@@ -1,5 +1,4 @@
 import CoreLocation
-import MapKit
 import SwiftUI
 import UIKit
 
@@ -15,7 +14,6 @@ struct CreateLocationView: View {
     @State private var photoViewModel = PhotoPickerViewModel()
     @State private var placeSearchService = MapPlaceSearchService()
     @FocusState private var isPlaceSearchFocused: Bool
-    @State private var mapPosition: MapCameraPosition = .automatic
     @State private var searchSelectionID: UUID?
     @State private var placeSelectionError: String?
     @State private var showingProductionDatePicker = false
@@ -608,36 +606,27 @@ private extension CreateLocationView {
     var locationSelectionSection: some View {
         Section("Location") {
             VStack(alignment: .leading, spacing: 10) {
-                MapReader { proxy in
-                    Map(position: $mapPosition) {
-                        if let location = viewModel.selectedLocation {
-                            Marker("Selected location", coordinate: location.coordinate)
-                                .tint(Color.brand)
-                        }
+                LocationPickerMap(coordinate: viewModel.selectedLocation?.coordinate) { coordinate in
+                    // The first tap only closes an open search, so it can't move the pin by accident.
+                    if isPlaceSearchFocused || !placeSearchService.queryFragment.isEmpty {
+                        isPlaceSearchFocused = false
+                        placeSearchService.clear()
+                        return
                     }
-                    .frame(height: 240)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay(alignment: .top) {
-                        MapPlaceSearchOverlay(
-                            searchService: placeSearchService,
-                            isSearchFieldFocused: $isPlaceSearchFocused
-                        ) { suggestion in
-                            resolvePlace(suggestion)
-                        }
-                        .padding(.top, 8)
-                    }
-                    .onTapGesture(coordinateSpace: .local) { point in
-                        // The first tap only closes an open search, so it can't move the pin by accident.
-                        if isPlaceSearchFocused || !placeSearchService.queryFragment.isEmpty {
-                            isPlaceSearchFocused = false
-                            placeSearchService.clear()
-                            return
-                        }
-                        guard let coordinate = proxy.convert(point, from: .local) else { return }
-                        selectMapCoordinate(coordinate)
-                    }
-                    .accessibilityLabel("Map to choose the location for this spot")
+                    selectMapCoordinate(coordinate)
                 }
+                .frame(height: 240)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(alignment: .top) {
+                    MapPlaceSearchOverlay(
+                        searchService: placeSearchService,
+                        isSearchFieldFocused: $isPlaceSearchFocused
+                    ) { suggestion in
+                        resolvePlace(suggestion)
+                    }
+                    .padding(.top, 8)
+                }
+                .accessibilityLabel("Map to choose the location for this spot")
 
                 if viewModel.isLoadingAddress {
                     Label("Finding address…", systemImage: AppIcons.mappinAndEllipse)
@@ -694,64 +683,24 @@ private extension CreateLocationView {
     func selectMapCoordinate(_ coordinate: CLLocationCoordinate2D) {
         searchSelectionID = UUID()
         placeSelectionError = nil
-        mapPosition = .region(
-            MKCoordinateRegion(
-                center: coordinate,
-                span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
-            )
-        )
         viewModel.selectLocation(coordinate: coordinate)
     }
 
-    func resolvePlace(_ suggestion: MKLocalSearchCompletion) {
+    func resolvePlace(_ suggestion: PlaceSuggestion) {
         let selectionID = UUID()
         searchSelectionID = selectionID
         placeSelectionError = nil
         Task {
             do {
-                guard let item = try await placeSearchService.resolve(suggestion) else {
-                    guard searchSelectionID == selectionID else { return }
-                    placeSelectionError = "No map location was found for that result."
-                    return
-                }
+                let place = try await placeSearchService.resolve(suggestion)
                 guard searchSelectionID == selectionID else { return }
-                let coordinate = item.placemark.coordinate
-                mapPosition = .region(
-                    MKCoordinateRegion(
-                        center: coordinate,
-                        span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
-                    )
-                )
                 placeSearchService.clear()
-                viewModel.selectLocation(
-                    coordinate: coordinate,
-                    address: address(for: item, suggestion: suggestion)
-                )
+                viewModel.selectLocation(coordinate: place.coordinate, address: place.address)
             } catch {
-                guard searchSelectionID == selectionID else { return }
+                guard searchSelectionID == selectionID, !(error is CancellationError) else { return }
                 placeSelectionError = error.localizedDescription
             }
         }
-    }
-
-    func address(
-        for item: MKMapItem,
-        suggestion: MKLocalSearchCompletion
-    ) -> GeocodedAddress {
-        let placemark = item.placemark
-        let formattedAddress = placemark.title
-            ?? [suggestion.title, suggestion.subtitle]
-                .filter { !$0.isEmpty }
-                .joined(separator: ", ")
-        return GeocodedAddress(
-            placeId: "map-\(UUID().uuidString)",
-            formattedAddress: formattedAddress,
-            streetNumber: placemark.subThoroughfare,
-            street: placemark.thoroughfare,
-            city: placemark.locality,
-            state: placemark.administrativeArea,
-            zipcode: placemark.postalCode
-        )
     }
 }
 

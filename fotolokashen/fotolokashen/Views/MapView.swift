@@ -339,15 +339,14 @@ private extension MapView {
         if wasPresented { selectedReadOnlyContext = nil }
     }
 
-    /// Resolves a tapped Apple Maps suggestion to a coordinate and focuses the map there.
-    func resolveSearchSelection(_ suggestion: MKLocalSearchCompletion, id: UUID) async {
+    /// Resolves a tapped place suggestion to a coordinate and focuses the map there.
+    func resolveSearchSelection(_ suggestion: PlaceSuggestion, id: UUID) async {
         do {
-            guard let mapItem = try await placeSearchService.resolve(suggestion) else { return }
+            let place = try await placeSearchService.resolve(suggestion)
             guard searchResolutionID == id, !Task.isCancelled else { return }
-            let coordinate = mapItem.placemark.coordinate
             shareMap.removePin()
-            focusRequest = MapFocusRequest(coordinate: coordinate)
-            searchedPlacePin = SearchedPlacePin(coordinate: coordinate, name: mapItem.name ?? suggestion.title)
+            focusRequest = MapFocusRequest(coordinate: place.coordinate)
+            searchedPlacePin = SearchedPlacePin(coordinate: place.coordinate, name: suggestion.title)
         } catch {
             #if DEBUG
             dlog("MapView", "Failed to resolve search selection")
@@ -377,7 +376,7 @@ struct MapFocusRequest {
     }
 }
 
-/// A dropped pin for an Apple Maps search result, shown until the next search selection.
+/// A dropped pin for a searched place, shown until the next search selection.
 struct SearchedPlacePin: Equatable {
     let coordinate: CLLocationCoordinate2D
     let name: String
@@ -495,7 +494,7 @@ struct ClusteredMapView: UIViewRepresentable {
         on mapView: GMSMapView,
         coordinator: Coordinator
     ) {
-        // Show/update the dropped pin for the currently searched Apple Maps place
+        // Show/update the dropped pin for the currently searched place
         if let pin = searchedPlacePin {
             coordinator.searchMarker?.map = nil
             let marker = GMSMarker(position: pin.coordinate)

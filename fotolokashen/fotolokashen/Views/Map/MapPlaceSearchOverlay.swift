@@ -1,12 +1,11 @@
-import MapKit
 import SwiftUI
 
-/// Floating search bar + suggestions list for searching Apple's map data (places,
-/// addresses, POIs) on the Map tab — separate from LocationListView's saved-locations search.
+/// Floating search bar + suggestions list for searching Google's places and addresses
+/// over a map — separate from LocationListView's saved-locations search.
 struct MapPlaceSearchOverlay: View {
     @Bindable var searchService: MapPlaceSearchService
     var isSearchFieldFocused: FocusState<Bool>.Binding
-    let onSelect: (MKLocalSearchCompletion) -> Void
+    let onSelect: (PlaceSuggestion) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -68,7 +67,7 @@ struct MapPlaceSearchOverlay: View {
             }
 
             if !searchService.suggestions.isEmpty {
-                List(searchService.suggestions, id: \.self) { suggestion in
+                List(searchService.suggestions) { suggestion in
                     Button {
                         onSelect(suggestion)
                         isSearchFieldFocused.wrappedValue = false

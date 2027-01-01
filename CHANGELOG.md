@@ -2,6 +2,15 @@
 
 All notable changes to Fotolokashen iOS are documented in this file.
 
+## [Unreleased] - Google place search
+
+Updated December 31, 2026, 19:30 EST.
+
+### Changed
+
+- Place search on the Map tab and in Create Location now uses Google Places instead of Apple's search, and Create Location picks the spot on a Google map.
+- Locations chosen from search are saved with their Google place ID.
+
 ## [Unreleased] - Place search keyboard
 
 Updated December 31, 2026, 19:10 EST.
