@@ -244,7 +244,7 @@ nonisolated struct AddressComponent: Codable {
 }
 
 /// Structured geocoding data extracted from Google Geocoding API
-struct GeocodedAddress {
+nonisolated struct GeocodedAddress: Codable, Equatable {
     let placeId: String
     let formattedAddress: String
     let streetNumber: String?

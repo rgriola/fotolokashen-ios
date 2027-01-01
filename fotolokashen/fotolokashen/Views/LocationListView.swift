@@ -41,6 +41,8 @@ struct LocationListView: View {
                 // Type filter chips
                 typeFilterBar
 
+                LocationDraftsBanner()
+
                 Group {
                     if locationStore.isLoading && locationStore.locations.isEmpty {
                         // Loading state with skeleton

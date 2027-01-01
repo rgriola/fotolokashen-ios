@@ -128,6 +128,62 @@ final class CreateLocationViewModel {
         }
     }
 
+    // MARK: - Drafts
+
+    var draftForm: LocationDraftForm {
+        LocationDraftForm(
+            name: locationName,
+            type: locationType,
+            productionNotes: productionNotes,
+            tags: tags,
+            tagInput: tagInput,
+            parking: parking,
+            entryPoint: entryPoint,
+            access: access,
+            operatingHours: operatingHours,
+            contactPerson: contactPerson,
+            contactPhone: contactPhone,
+            permitCostText: permitCostText,
+            restrictions: restrictions,
+            assessmentLighting: assessmentLighting,
+            assessmentPower: assessmentPower,
+            assessmentFacilities: assessmentFacilities,
+            assessmentCamera: assessmentCamera,
+            assessmentLodging: assessmentLodging,
+            productionDate: productionDate,
+            hasProductionDate: hasProductionDate,
+            selectedCoordinate: selectedLocation.map(DraftCoordinate.init),
+            photoCoordinate: photoLocation.map(DraftCoordinate.init),
+            address: geocodedAddressData
+        )
+    }
+
+    func restore(_ form: LocationDraftForm) {
+        locationName = form.name
+        locationType = form.type
+        productionNotes = form.productionNotes
+        tags = form.tags
+        tagInput = form.tagInput
+        parking = form.parking
+        entryPoint = form.entryPoint
+        access = form.access
+        operatingHours = form.operatingHours
+        contactPerson = form.contactPerson
+        contactPhone = form.contactPhone
+        permitCostText = form.permitCostText
+        restrictions = form.restrictions
+        assessmentLighting = form.assessmentLighting
+        assessmentPower = form.assessmentPower
+        assessmentFacilities = form.assessmentFacilities
+        assessmentCamera = form.assessmentCamera
+        assessmentLodging = form.assessmentLodging
+        productionDate = form.productionDate
+        hasProductionDate = form.hasProductionDate
+        selectedLocation = form.selectedCoordinate?.location
+        geocodedAddressData = form.address
+        isLoadingAddress = form.address == nil
+    }
+
     // MARK: - Validation
 
     /// True when the form has the minimum required fields and at least one photo.
@@ -384,8 +440,9 @@ final class CreateLocationViewModel {
 
     /// Save the location and upload all photos.
     /// Drives `photoViewModel.isUploading` / `uploadProgress` for additional photos.
-    /// Sets `createdLocation` and `showingSuccess` on success.
-    func save(using photoViewModel: PhotoPickerViewModel) async {
+    /// Sets `createdLocation` and `showingSuccess` on success. The draft is
+    /// removed as soon as the location exists so it can't be submitted twice.
+    func save(using photoViewModel: PhotoPickerViewModel, draft: LocationDraftSession? = nil) async {
         guard !isSaving, canSave(photoCount: photoViewModel.photos.count) else { return }
         isSaving = true
         defer { isSaving = false }
@@ -425,6 +482,7 @@ final class CreateLocationViewModel {
             )
         }
 
+        draft?.submissionStarted()
         do {
             // Step 1: Create location with the first photo
             let result = try await locationService.createLocation(
@@ -453,6 +511,7 @@ final class CreateLocationViewModel {
 
             let createdLoc = result.location
             createdLocation = createdLoc
+            draft?.finish()
             var uploadFailed = result.photoUploadFailed
 
             // Step 2: Upload remaining photos (2..N) using the pipeline VM's progress state.
@@ -477,6 +536,7 @@ final class CreateLocationViewModel {
 
             showingSuccess = true
         } catch {
+            draft?.submissionFailed(error)
             #if DEBUG
             dlog("CreateLocation", "Location creation failed")
             #endif

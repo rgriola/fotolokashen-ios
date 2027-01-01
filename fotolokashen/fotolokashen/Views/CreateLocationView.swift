@@ -1,5 +1,4 @@
 import CoreLocation
-import MapKit
 import SwiftUI
 import UIKit
 
@@ -14,11 +13,17 @@ struct CreateLocationView: View {
     @State private var viewModel: CreateLocationViewModel
     @State private var photoViewModel = PhotoPickerViewModel()
     @State private var placeSearchService = MapPlaceSearchService()
-    @State private var mapPosition: MapCameraPosition = .automatic
+    @FocusState private var isPlaceSearchFocused: Bool
     @State private var searchSelectionID: UUID?
     @State private var placeSelectionError: String?
     @State private var showingProductionDatePicker = false
     @Environment(\.dismiss) var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(AuthService.self) private var authService: AuthService?
+    @State private var draftSession = LocationDraftSession()
+    @State private var isDraftReady = false
+    @State private var showingCancelOptions = false
+    private var resumedDraft: LocationDraft?
 
     /// Initial photo from the camera (optional — user can also add from library)
     let initialPhoto: UIImage?
@@ -82,6 +87,12 @@ struct CreateLocationView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if resumedDraft?.submissionStartedAt != nil, viewModel.createdLocation == nil {
+                    Section {
+                        Text("Saving was interrupted, so this location may already exist. Check Spots before saving again.")
+                            .foregroundStyle(Color.orange)
+                    }
+                }
                 photosSection.disabled(viewModel.isSaving || viewModel.photoUploadIncomplete)
                 locationSelectionSection.disabled(viewModel.isSaving || viewModel.photoUploadIncomplete)
                 locationInfoSection.disabled(viewModel.isSaving || viewModel.photoUploadIncomplete)
@@ -108,6 +119,7 @@ struct CreateLocationView: View {
                 }
                 saveSection
             }
+            .scrollDismissesKeyboard(.immediately)
             .navigationTitle("Create Location")
             .navigationBarTitleDisplayMode(.inline)
             .onChange(of: placeSearchService.queryFragment) { _, _ in
@@ -116,13 +128,7 @@ struct CreateLocationView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(viewModel.photoUploadIncomplete ? "Done" : "Cancel") {
-                        if viewModel.photoUploadIncomplete, let location = viewModel.createdLocation {
-                            onLocationCreated?(location)
-                        }
-                        dismiss()
-                    }
-                    .disabled(viewModel.isSaving)
+                    cancelButton
                 }
             }
         }
@@ -131,8 +137,10 @@ struct CreateLocationView: View {
             photoViewModel.start()
 
             // Seed initial photos into the pipeline
-            if photoViewModel.photos.isEmpty {
-                if let initial = initialPhoto {
+            if photoViewModel.photos.isEmpty && !isDraftReady {
+                if let resumedDraft {
+                    photoViewModel.addPhotos(LocationDraftStore.shared.photos(for: resumedDraft))
+                } else if let initial = initialPhoto {
                     photoViewModel.addCameraPhoto(image: initial, location: photoLocation)
                 } else if let captures = initialSessionCaptures, !captures.isEmpty {
                     let pipelinePhotos = captures.compactMap { $0.toPipelinePhoto() }
@@ -142,13 +150,28 @@ struct CreateLocationView: View {
                 }
             }
 
+            isDraftReady = true
+            saveDraft()
+
             // Run GPS spread detection AFTER photos are seeded (A4 — fixes L5)
             if !photoViewModel.photos.isEmpty {
                 viewModel.analyzeSpread(photos: photoViewModel.photos)
             }
 
-            await viewModel.loadAddress()
+            if viewModel.geocodedAddressData == nil {
+                await viewModel.loadAddress()
+            }
         }
+        .task(id: draftContent) {
+            // Debounce typing; leaving the screen or the app saves immediately.
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            saveDraft()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { saveDraft() }
+        }
+        .onDisappear { saveDraft() }
         .task {
             await viewModel.loadSiteAssessmentAvailability()
         }
@@ -475,7 +498,10 @@ struct CreateLocationView: View {
 
     private var saveSection: some View {
         Section {
-            Button(action: { Task { await viewModel.save(using: photoViewModel) } }) {
+            Button(action: {
+                saveDraft()
+                Task { await viewModel.save(using: photoViewModel, draft: draftSession) }
+            }) {
                 HStack {
                     Spacer()
                     if viewModel.isSaving || photoViewModel.isUploading {
@@ -513,31 +539,94 @@ struct CreateLocationView: View {
     }
 }
 
+// MARK: - Drafts
+
+extension CreateLocationView {
+    /// Initializer: continue an unsaved draft
+    init(draft: LocationDraft, onLocationCreated: ((Location) -> Void)? = nil) {
+        self.initialPhoto = nil
+        self.initialLibraryPhotos = nil
+        self.initialSessionCaptures = nil
+        self.onLocationCreated = onLocationCreated
+        self.resumedDraft = draft
+        let form = draft.content.form
+        let viewModel = CreateLocationViewModel(photoLocation: form.photoCoordinate?.location)
+        viewModel.restore(form)
+        _viewModel = State(initialValue: viewModel)
+        _draftSession = State(initialValue: LocationDraftSession(
+            draftId: draft.id, submissionStartedAt: draft.submissionStartedAt
+        ))
+    }
+
+    private var draftContent: LocationDraftContent {
+        LocationDraftContent(
+            form: viewModel.draftForm,
+            photos: photoViewModel.photos.map {
+                LocationDraftPhoto(id: $0.id, source: $0.source, exif: $0.exifMetadata, caption: $0.caption)
+            }
+        )
+    }
+
+    private var cancelButton: some View {
+        Button(viewModel.photoUploadIncomplete ? "Done" : "Cancel") {
+            if viewModel.photoUploadIncomplete, let location = viewModel.createdLocation {
+                onLocationCreated?(location)
+            } else if draftContent.isWorthKeeping {
+                showingCancelOptions = true
+                return
+            }
+            dismiss()
+        }
+        .disabled(viewModel.isSaving)
+        .confirmationDialog(
+            "Keep this draft?",
+            isPresented: $showingCancelOptions,
+            titleVisibility: .visible
+        ) {
+            Button("Keep Draft") {
+                saveDraft()
+                dismiss()
+            }
+            Button("Delete Draft", role: .destructive) {
+                draftSession.finish()
+                dismiss()
+            }
+            Button("Continue Editing", role: .cancel) {}
+        }
+    }
+
+    private func saveDraft() {
+        guard isDraftReady else { return }
+        draftSession.assignOwner(authService?.currentUser?.id)
+        draftSession.save(draftContent, photos: photoViewModel.photos)
+    }
+}
+
 private extension CreateLocationView {
     var locationSelectionSection: some View {
         Section("Location") {
             VStack(alignment: .leading, spacing: 10) {
-                MapReader { proxy in
-                    Map(position: $mapPosition) {
-                        if let location = viewModel.selectedLocation {
-                            Marker("Selected location", coordinate: location.coordinate)
-                                .tint(Color.brand)
-                        }
+                LocationPickerMap(coordinate: viewModel.selectedLocation?.coordinate) { coordinate in
+                    // The first tap only closes an open search, so it can't move the pin by accident.
+                    if isPlaceSearchFocused || !placeSearchService.queryFragment.isEmpty {
+                        isPlaceSearchFocused = false
+                        placeSearchService.clear()
+                        return
                     }
-                    .frame(height: 240)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay(alignment: .top) {
-                        MapPlaceSearchOverlay(searchService: placeSearchService) { suggestion in
-                            resolvePlace(suggestion)
-                        }
-                        .padding(.top, 8)
-                    }
-                    .onTapGesture(coordinateSpace: .local) { point in
-                        guard let coordinate = proxy.convert(point, from: .local) else { return }
-                        selectMapCoordinate(coordinate)
-                    }
-                    .accessibilityLabel("Map to choose the location for this spot")
+                    selectMapCoordinate(coordinate)
                 }
+                .frame(height: 240)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(alignment: .top) {
+                    MapPlaceSearchOverlay(
+                        searchService: placeSearchService,
+                        isSearchFieldFocused: $isPlaceSearchFocused
+                    ) { suggestion in
+                        resolvePlace(suggestion)
+                    }
+                    .padding(.top, 8)
+                }
+                .accessibilityLabel("Map to choose the location for this spot")
 
                 if viewModel.isLoadingAddress {
                     Label("Finding address…", systemImage: AppIcons.mappinAndEllipse)
@@ -594,64 +683,24 @@ private extension CreateLocationView {
     func selectMapCoordinate(_ coordinate: CLLocationCoordinate2D) {
         searchSelectionID = UUID()
         placeSelectionError = nil
-        mapPosition = .region(
-            MKCoordinateRegion(
-                center: coordinate,
-                span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
-            )
-        )
         viewModel.selectLocation(coordinate: coordinate)
     }
 
-    func resolvePlace(_ suggestion: MKLocalSearchCompletion) {
+    func resolvePlace(_ suggestion: PlaceSuggestion) {
         let selectionID = UUID()
         searchSelectionID = selectionID
         placeSelectionError = nil
         Task {
             do {
-                guard let item = try await placeSearchService.resolve(suggestion) else {
-                    guard searchSelectionID == selectionID else { return }
-                    placeSelectionError = "No map location was found for that result."
-                    return
-                }
+                let place = try await placeSearchService.resolve(suggestion)
                 guard searchSelectionID == selectionID else { return }
-                let coordinate = item.placemark.coordinate
-                mapPosition = .region(
-                    MKCoordinateRegion(
-                        center: coordinate,
-                        span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
-                    )
-                )
                 placeSearchService.clear()
-                viewModel.selectLocation(
-                    coordinate: coordinate,
-                    address: address(for: item, suggestion: suggestion)
-                )
+                viewModel.selectLocation(coordinate: place.coordinate, address: place.address)
             } catch {
-                guard searchSelectionID == selectionID else { return }
+                guard searchSelectionID == selectionID, !(error is CancellationError) else { return }
                 placeSelectionError = error.localizedDescription
             }
         }
-    }
-
-    func address(
-        for item: MKMapItem,
-        suggestion: MKLocalSearchCompletion
-    ) -> GeocodedAddress {
-        let placemark = item.placemark
-        let formattedAddress = placemark.title
-            ?? [suggestion.title, suggestion.subtitle]
-                .filter { !$0.isEmpty }
-                .joined(separator: ", ")
-        return GeocodedAddress(
-            placeId: "map-\(UUID().uuidString)",
-            formattedAddress: formattedAddress,
-            streetNumber: placemark.subThoroughfare,
-            street: placemark.thoroughfare,
-            city: placemark.locality,
-            state: placemark.administrativeArea,
-            zipcode: placemark.postalCode
-        )
     }
 }
 

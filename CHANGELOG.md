@@ -2,6 +2,47 @@
 
 All notable changes to Fotolokashen iOS are documented in this file.
 
+## [Unreleased] - Drafts button
+
+Updated December 31, 2026, 19:38 EST.
+
+### Fixed
+
+- The unsaved-drafts button on Spots now responds across its entire row, including the blank space between the label and chevron, with a minimum 44-point tap target.
+- A subtle brand-colored background distinguishes the drafts row from the surrounding content.
+
+## [Unreleased] - Google place search
+
+Updated December 31, 2026, 19:30 EST.
+
+### Changed
+
+- Place search on the Map tab and in Create Location now uses Google Places instead of Apple's search, and Create Location picks the spot on a Google map.
+- Locations chosen from search are saved with their Google place ID.
+
+## [Unreleased] - Place search keyboard
+
+Updated December 31, 2026, 19:10 EST.
+
+### Fixed
+
+- Place search now has a Cancel button. In Create Location, tapping the map or scrolling the form also closes the keyboard.
+
+## [Unreleased] - Location drafts
+
+Updated December 31, 2026, 16:50 EST.
+
+### Added
+
+- The create-location form and its photos are saved on the device as you work. Resume or delete a draft from the launch prompt or the Drafts row on Spots.
+- Cancel now asks whether to keep or delete the draft.
+- Drafts are visible only to their creator and are deleted with the account.
+
+### Fixed
+
+- Losing signal no longer closes open screens when consent can't be rechecked. A banner offers Retry.
+- The notification settings no longer promise activity emails that aren't sent.
+
 ## [Unreleased] - Permissions
 
 Updated December 31, 2026, 15:50 EST.

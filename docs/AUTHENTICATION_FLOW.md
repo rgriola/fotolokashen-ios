@@ -1,6 +1,6 @@
 # iOS Authentication Flow
 
-Updated December 31, 2026, 17:56 EST.
+Updated December 31, 2026, 18:58 EST.
 
 > How the Fotolokashen iOS app authenticates via OAuth 2.0 PKCE, handles email verification, and manages deep links.
 >
@@ -116,18 +116,28 @@ Authenticated protected content is replaced by a non-dismissible consent screen 
 allowed. Returning from the background closes the gate and triggers a recheck. Becoming inactive
 without backgrounding (permission prompts, Control Center, incoming calls) does not.
 While a recheck runs, a session that was already allowed keeps its screens so unsaved work and the
-camera survive; service requests remain blocked. A result of required or unavailable replaces those
-screens with the consent screen. The screen links to
+camera survive; service requests remain blocked. If the check can't complete (for example, with no
+signal), those screens also stay, with a banner offering Retry; reconnecting retries automatically.
+Only a result of required replaces them with the consent screen. The screen links to
 the backend's `/terms` and `/privacy-policy`; opening either link does not indicate agreement.
 Both explicit toggles are required before **Agree and Continue** submits them together.
 
 The consent state is checking, required, allowed, or unavailable. Missing consent values require
 agreement; missing profile fields or a failed check make consent unavailable. A server rejection
-requiring current terms also returns the state to required. Unavailable offers Retry without signing
-the user out; only Sign Out is available on the legal screen. Account deletion is in Profile >
-Settings. A definitive 401 after the refresh-and-retry flow invokes session cleanup and displays a
-sign-in message. Transient, server, and malformed-response failures preserve the session and leave a
-retryable consent gate. See [API.md](API.md#legal-consent) for the checks and endpoint contract.
+requiring current terms also returns the state to required. A session that was never allowed shows
+the consent screen while unavailable, which offers Retry without signing the user out; only Sign Out
+is available there. Account deletion is in Profile > Settings. A definitive 401 after the
+refresh-and-retry flow invokes session cleanup and displays a sign-in message. Transient, server,
+and malformed-response failures preserve the session. See [API.md](API.md#legal-consent) for the
+checks and endpoint contract.
+
+### Unsaved location drafts
+
+The create form saves itself on the device as a draft: metadata in a dedicated SwiftData store and
+photos beside it under `Application Support/LocationDrafts`, excluded from backup. Drafts are
+visible only to the account that created them, survive sign-out, and are removed when the location
+is created, the user deletes the draft, or the account is deleted from this device. Deleting the
+account on the web or another device leaves the files here, but no other account can see them.
 
 **Login sheet regression check:** On 2026-12-01, login and logout were tested on
 a physical device; the login sheet did not remain over the map. After changes to

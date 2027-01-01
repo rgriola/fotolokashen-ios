@@ -12,7 +12,7 @@ nonisolated enum PhotoSource: String, Codable {
 // MARK: - EXIF Metadata
 
 /// Extracted EXIF metadata from a photo, matching the web app's metadata capture
-nonisolated struct EXIFMetadata: Codable, Sendable {
+nonisolated struct EXIFMetadata: Codable, Equatable, Sendable {
     // GPS
     var latitude: Double?
     var longitude: Double?
@@ -144,12 +144,13 @@ struct PipelinePhoto: Identifiable {
     }
 
     init(
+        id: UUID = UUID(),
         source: PhotoSource,
         image: UIImage,
         exif: EXIFMetadata? = nil,
         stage: PipelineStage = .picked
     ) {
-        self.id = UUID()
+        self.id = id
         self.source = source
         self.originalImage = image
         self.exifMetadata = exif

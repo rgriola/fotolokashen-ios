@@ -21,7 +21,7 @@ struct NotificationPreferencesView: View {
             } header: {
                 Text("Email")
             } footer: {
-                Text("Receive emails for new followers, location activity, and account updates.")
+                Text("Your email preference for account activity. Activity emails aren't being sent yet. Security emails, such as password resets, are always sent.")
             }
 
             // Future: push notifications section

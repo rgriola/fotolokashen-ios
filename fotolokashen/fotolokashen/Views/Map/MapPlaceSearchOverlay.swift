@@ -1,33 +1,48 @@
-import MapKit
 import SwiftUI
 
-/// Floating search bar + suggestions list for searching Apple's map data (places,
-/// addresses, POIs) on the Map tab — separate from LocationListView's saved-locations search.
+/// Floating search bar + suggestions list for searching Google's places and addresses
+/// over a map — separate from LocationListView's saved-locations search.
 struct MapPlaceSearchOverlay: View {
     @Bindable var searchService: MapPlaceSearchService
-    @FocusState private var isSearchFieldFocused: Bool
-    let onSelect: (MKLocalSearchCompletion) -> Void
+    var isSearchFieldFocused: FocusState<Bool>.Binding
+    let onSelect: (PlaceSuggestion) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Image(systemName: AppIcons.search)
-                    .foregroundStyle(Color.secondary)
-                TextField("Search Google Maps", text: $searchService.queryFragment)
-                    .focused($isSearchFieldFocused)
-                    .accessibilityLabel("Search Google Maps")
-                if !searchService.queryFragment.isEmpty {
-                    Button {
-                        searchService.clear()
-                    } label: {
-                        Image(systemName: AppIcons.closeCircle)
-                            .foregroundStyle(Color.secondary)
+                HStack {
+                    Image(systemName: AppIcons.search)
+                        .foregroundStyle(Color.secondary)
+                    TextField("Search Google Maps", text: $searchService.queryFragment)
+                        .focused(isSearchFieldFocused)
+                        .submitLabel(.search)
+                        .accessibilityLabel("Search Google Maps")
+                    if !searchService.queryFragment.isEmpty {
+                        Button {
+                            searchService.clear()
+                        } label: {
+                            Image(systemName: AppIcons.closeCircle)
+                                .foregroundStyle(Color.secondary)
+                        }
+                        // Borderless keeps a Form row tap from triggering every button in it.
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Clear search")
                     }
-                    .accessibilityLabel("Clear search")
+                }
+                .padding(10)
+                .background(.regularMaterial, in: Capsule())
+
+                if isSearchFieldFocused.wrappedValue {
+                    Button("Cancel") {
+                        searchService.clear()
+                        isSearchFieldFocused.wrappedValue = false
+                    }
+                    .buttonStyle(.borderless)
+                    .padding(10)
+                    .background(.regularMaterial, in: Capsule())
+                    .accessibilityLabel("Cancel search")
                 }
             }
-            .padding(10)
-            .background(.regularMaterial, in: Capsule())
             .padding(.horizontal)
 
             if searchService.isSearching {
@@ -52,10 +67,10 @@ struct MapPlaceSearchOverlay: View {
             }
 
             if !searchService.suggestions.isEmpty {
-                List(searchService.suggestions, id: \.self) { suggestion in
+                List(searchService.suggestions) { suggestion in
                     Button {
                         onSelect(suggestion)
-                        isSearchFieldFocused = false
+                        isSearchFieldFocused.wrappedValue = false
                     } label: {
                         VStack(alignment: .leading) {
                             Text(suggestion.title)

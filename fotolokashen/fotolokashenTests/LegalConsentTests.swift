@@ -557,13 +557,15 @@ extension LegalConsentTests {
         XCTAssertTrue(admission.showsContent(allowed: false, state: .checking, session: session))
         XCTAssertFalse(admission.showsContent(allowed: false, state: .checking, session: UUID()))
 
-        for failure in [LegalConsentState.required, .unavailable] {
-            admission.update(allowed: true, state: .allowed, session: session)
-            XCTAssertFalse(admission.showsContent(allowed: false, state: failure, session: session))
-            admission.update(allowed: false, state: failure, session: session)
-            admission.update(allowed: false, state: .checking, session: session)
-            XCTAssertFalse(admission.showsContent(allowed: false, state: .checking, session: session))
-        }
+        // No signal: the screens stay until consent is actually refused.
+        admission.update(allowed: false, state: .unavailable, session: session)
+        XCTAssertTrue(admission.showsContent(allowed: false, state: .unavailable, session: session))
+        XCTAssertFalse(admission.showsContent(allowed: false, state: .unavailable, session: UUID()))
+
+        XCTAssertFalse(admission.showsContent(allowed: false, state: .required, session: session))
+        admission.update(allowed: false, state: .required, session: session)
+        admission.update(allowed: false, state: .unavailable, session: session)
+        XCTAssertFalse(admission.showsContent(allowed: false, state: .unavailable, session: session))
     }
 
     func testForegroundPreparationSynchronouslyRevokesPriorContext() async throws {

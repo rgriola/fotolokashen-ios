@@ -455,6 +455,7 @@ struct LoggedInView: View {
                 .tag(4)
         }
         .tint(.brand)
+        .offersDraftResume()
         .onChange(of: shareMap.pin?.id, initial: true) { _, id in
             guard let pin = shareMap.pin, pin.id == id else { return }
             selectedTab = 0
