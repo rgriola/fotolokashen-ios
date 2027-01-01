@@ -76,6 +76,8 @@ final class CreateLocationViewModel {
     var createdLocation: Location?
     var showingSuccess: Bool = false
     private(set) var photoUploadIncomplete = false
+    private(set) var pendingUpload: PendingPhotoUploader?
+    @ObservationIgnored private var createdUserSaveId: Int?
 
     // MARK: - Static / Constant
 
@@ -439,9 +441,9 @@ final class CreateLocationViewModel {
     // MARK: - Save
 
     /// Save the location and upload all photos.
-    /// Drives `photoViewModel.isUploading` / `uploadProgress` for additional photos.
-    /// Sets `createdLocation` and `showingSuccess` on success. The draft is
-    /// removed as soon as the location exists so it can't be submitted twice.
+    /// Drives `photoViewModel.isUploading` / `uploadProgress`.
+    /// Sets `createdLocation` and `showingSuccess` on success. Once the location
+    /// exists the draft only tracks unconfirmed photos, so it can't be submitted twice.
     func save(using photoViewModel: PhotoPickerViewModel, draft: LocationDraftSession? = nil) async {
         guard !isSaving, canSave(photoCount: photoViewModel.photos.count) else { return }
         isSaving = true
@@ -459,7 +461,7 @@ final class CreateLocationViewModel {
         guard let location = selectedLocation else { return }
 
         let photos = photoViewModel.photos
-        guard let firstPhoto = photos.first else { return }
+        guard !photos.isEmpty else { return }
 
         // Fall back to a coordinate-only "address" if reverse-geocoding failed.
         let geocodedAddress: GeocodedAddress
@@ -484,16 +486,13 @@ final class CreateLocationViewModel {
 
         draft?.submissionStarted()
         do {
-            // Step 1: Create location with the first photo
+            // Step 1: Create the location record
             let result = try await locationService.createLocation(
                 name: name,
                 type: locationType,
                 latitude: location.coordinate.latitude,
                 longitude: location.coordinate.longitude,
                 geocodedAddress: geocodedAddress,
-                photo: firstPhoto.originalImage,
-                photoLocation: photoLocation,
-                photoExif: firstPhoto.exifMetadata,
                 productionDate: hasProductionDate ? productionDate : nil,
                 productionNotes: notes,
                 tags: tags.isEmpty ? nil : tags,
@@ -509,32 +508,25 @@ final class CreateLocationViewModel {
                 siteAssessmentEnabled: isSiteAssessmentAvailable
             )
 
-            let createdLoc = result.location
-            createdLocation = createdLoc
-            draft?.finish()
-            var uploadFailed = result.photoUploadFailed
+            createdLocation = result.location
+            createdUserSaveId = result.userSaveId
 
-            // Step 2: Upload remaining photos (2..N) using the pipeline VM's progress state.
-            if photos.count > 1 {
-                let remainingPhotos = Array(photos.dropFirst())
-                let remainingFailed = await uploadRemainingPhotos(
-                    remainingPhotos,
-                    locationId: createdLoc.id,
-                    location: photoLocation,
-                    photoViewModel: photoViewModel
-                )
-                uploadFailed = uploadFailed || remainingFailed
-            }
+            // Step 2: Keep the photos until the server confirms each one.
+            var content = LocationDraftContent(form: draftForm, photos: photos.map(LocationDraftPhoto.init))
+            content.uploadLocationId = result.location.id
+            await draft?.handOff(content, photos: photos)
+            pendingUpload = PendingPhotoUploader(
+                draftId: draft?.draftId ?? UUID(),
+                ownerId: draft?.ownerId,
+                content: content,
+                photos: photos,
+                store: draft?.store
+            )
 
-            if uploadFailed {
-                photoUploadIncomplete = true
-                return
-            }
-            #if DEBUG
-            dlog("CreateLocation", "Location created")
-            #endif
-
-            showingSuccess = true
+            photoViewModel.isUploading = true
+            photoViewModel.uploadProgress = 0.0
+            defer { photoViewModel.isUploading = false }
+            await finishUpload { photoViewModel.uploadProgress = $0 }
         } catch {
             draft?.submissionFailed(error)
             #if DEBUG
@@ -546,44 +538,28 @@ final class CreateLocationViewModel {
         }
     }
 
-    /// Upload remaining photos sequentially, updating `photoViewModel.uploadProgress`.
-    private func uploadRemainingPhotos(
-        _ photos: [PipelinePhoto],
-        locationId: Int,
-        location: CLLocation?,
-        photoViewModel: PhotoPickerViewModel
-    ) async -> Bool {
-        photoViewModel.isUploading = true
-        photoViewModel.uploadProgress = 0.0
-        defer { photoViewModel.isUploading = false }
+    /// Retry photos that didn't upload for the location created by this form.
+    func retryUpload() async {
+        guard !isSaving, photoUploadIncomplete else { return }
+        isSaving = true
+        defer { isSaving = false }
+        await finishUpload()
+    }
 
-        let uploader = PhotoUploadService()
-        var uploadFailed = false
-        let total = Double(photos.count)
-
-        for (index, pipelinePhoto) in photos.enumerated() {
-            do {
-                _ = try await uploader.uploadPhoto(
-                    image: pipelinePhoto.originalImage,
-                    locationId: locationId,
-                    location: location,
-                    caption: pipelinePhoto.caption,
-                    exifMetadata: pipelinePhoto.exifMetadata
-                )
-                photoViewModel.uploadProgress = Double(index + 1) / total
-
-                #if DEBUG
-                dlog("CreateLocation", "Photo upload completed")
-                #endif
-            } catch {
-                uploadFailed = true
-                #if DEBUG
-                dlog("CreateLocation", "Photo upload failed")
-                #endif
-                // Continue with remaining photos
-            }
+    private func finishUpload(progress: (@MainActor (Double) -> Void)? = nil) async {
+        guard let pendingUpload else { return }
+        guard await pendingUpload.upload(progress: progress) else {
+            photoUploadIncomplete = true
+            return
         }
-
-        return uploadFailed
+        // A failed refresh does not mean that the upload failed.
+        if let createdUserSaveId,
+           let refreshed = try? await locationService.fetchLocation(userSaveId: createdUserSaveId) {
+            createdLocation = refreshed
+        }
+        #if DEBUG
+        dlog("CreateLocation", "Location created")
+        #endif
+        showingSuccess = true
     }
 }

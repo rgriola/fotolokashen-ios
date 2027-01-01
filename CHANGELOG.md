@@ -2,6 +2,20 @@
 
 All notable changes to Fotolokashen iOS are documented in this file.
 
+## [Unreleased] - Recoverable photo uploads
+
+Updated December 31, 2026, 21:21 EST.
+
+### Added
+
+- Photos that don't upload after a location is saved stay on the device. Retry from Create Location, or later from the drafts list on Spots (including after the app is closed).
+- Retrying attaches only the missing photos, without creating a second location or duplicate photos.
+- Discarding a waiting upload removes the local photos only; the saved location remains.
+
+### Changed
+
+- The location is created first, then every photo is uploaded the same way. Captions now apply to the first photo too.
+
 ## [Unreleased] - Draft list previews
 
 Updated December 31, 2026, 19:47 EST.

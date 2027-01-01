@@ -199,7 +199,7 @@ nonisolated struct SecureUploadResponse: Codable {
     let metadata: SecurePhotoMetadata?
 }
 
-nonisolated struct SecureUploadDetails: Codable {
+nonisolated struct SecureUploadDetails: Codable, Equatable {
     let fileId: String
     let filePath: String
     let url: String

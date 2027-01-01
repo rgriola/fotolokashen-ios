@@ -201,7 +201,8 @@ final class PhotoUploadService: PhotoUploadServicing {
         data: Data,
         filename: String,
         exif: EXIFMetadata?,
-        context: AuthRequestContext
+        context: AuthRequestContext,
+        location: CLLocation? = nil
     ) async throws -> SecureUploadDetails {
         try Task.checkCancellation()
         guard APIClient.protectedWorkAllowed(context) else { throw LegalConsentError.unavailable }
@@ -209,7 +210,7 @@ final class PhotoUploadService: PhotoUploadServicing {
             data: data,
             filename: filename,
             uploadType: "location",
-            metadata: buildUploadMetadata(location: nil, exif: exif),
+            metadata: buildUploadMetadata(location: location, exif: exif),
             context: context
         )
         return response.upload
@@ -221,11 +222,12 @@ final class PhotoUploadService: PhotoUploadServicing {
         locationId: Int,
         caption: String?,
         exif: EXIFMetadata?,
-        context: AuthRequestContext
+        context: AuthRequestContext,
+        location: CLLocation? = nil
     ) async throws -> Photo {
         try Task.checkCancellation()
         guard APIClient.protectedWorkAllowed(context) else { throw LegalConsentError.unavailable }
-        let request = AssociatePhotoRequest.make(upload: upload, caption: caption, location: nil, exif: exif)
+        let request = AssociatePhotoRequest.make(upload: upload, caption: caption, location: location, exif: exif)
         return try await APIClient.$originatingRequestContext.withValue(context) {
             try await apiClient.post("/api/locations/\(locationId)/photos", body: request)
         }

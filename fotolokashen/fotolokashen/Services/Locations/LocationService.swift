@@ -102,7 +102,6 @@ final class LocationService {
     // MARK: - Properties
     
     private let apiClient: APIClient
-    private let photoUploadService = PhotoUploadService()
     private let config = ConfigLoader.shared
     private let geocodingService = GeocodingService.shared
 
@@ -124,16 +123,13 @@ final class LocationService {
     
     // MARK: - Create Location
     
-    /// Create a new location with photo using geocoded address data
+    /// Create the location record. Photos are attached afterwards by `PendingPhotoUploader`.
     func createLocation(
         name: String,
         type: String,
         latitude: Double,
         longitude: Double,
         geocodedAddress: GeocodedAddress,
-        photo: UIImage,
-        photoLocation: CLLocation?,
-        photoExif: EXIFMetadata? = nil,
         details: String? = nil,          // Location details (free-text from iOS form)
         productionDate: Date? = nil,     // Optional production/filming date
         productionNotes: String? = nil,
@@ -150,7 +146,7 @@ final class LocationService {
         restrictions: String? = nil,
         siteAssessment: SiteAssessment? = nil,
         siteAssessmentEnabled: Bool = false
-    ) async throws -> (location: Location, photoUploadFailed: Bool) {
+    ) async throws -> (location: Location, userSaveId: Int) {
         isLoading = true
         
         do {
@@ -187,45 +183,13 @@ final class LocationService {
                 "/api/locations",
                 body: createRequest
             )
-            
-            var location = response.userSave.unwrappedLocation
-            let userSaveId = response.userSave.id  // Store UserSave ID for fetching later
-            
+
             #if DEBUG
             Log.debug("Location created", logger: Log.locations)
             #endif
-            
-            // Step 2: Upload photo to the location
-            var photoUploadFailed = false
-            do {
-                _ = try await photoUploadService.uploadPhoto(
-                    image: photo,
-                    locationId: location.id,
-                    location: photoLocation,
-                    caption: nil,
-                    exifMetadata: photoExif
-                )
-                
-                #if DEBUG
-                Log.debug("Photo uploaded", logger: Log.photos)
-                #endif
-                
-            } catch {
-                photoUploadFailed = true
-                Log.photos.error("Location created but photo upload failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
-            }
-
-            if !photoUploadFailed {
-                // A failed refresh does not mean that the photo upload failed.
-                do {
-                    location = try await fetchLocation(userSaveId: userSaveId)
-                } catch {
-                    Log.locations.error("Created location refresh failed; failure=\(Log.failure(error).rawValue, privacy: .public)")
-                }
-            }
 
             isLoading = false
-            return (location, photoUploadFailed)
+            return (response.userSave.unwrappedLocation, response.userSave.id)
             
         } catch {
             isLoading = false

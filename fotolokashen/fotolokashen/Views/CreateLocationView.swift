@@ -112,12 +112,10 @@ struct CreateLocationView: View {
                         .disabled(viewModel.isSaving || viewModel.photoUploadIncomplete)
                 }
                 if viewModel.photoUploadIncomplete {
-                    Section {
-                        Text("Location created, but some photos could not be confirmed. Check the saved location before adding missing photos to avoid duplicates.")
-                            .foregroundStyle(Color.orange)
-                    }
+                    uploadRetrySection
+                } else {
+                    saveSection
                 }
-                saveSection
             }
             .scrollDismissesKeyboard(.immediately)
             .navigationTitle("Create Location")
@@ -561,9 +559,7 @@ extension CreateLocationView {
     private var draftContent: LocationDraftContent {
         LocationDraftContent(
             form: viewModel.draftForm,
-            photos: photoViewModel.photos.map {
-                LocationDraftPhoto(id: $0.id, source: $0.source, exif: $0.exifMetadata, caption: $0.caption)
-            }
+            photos: photoViewModel.photos.map(LocationDraftPhoto.init)
         )
     }
 
@@ -592,6 +588,16 @@ extension CreateLocationView {
                 dismiss()
             }
             Button("Continue Editing", role: .cancel) {}
+        }
+    }
+
+    private var uploadRetrySection: some View {
+        Section {
+            if let upload = viewModel.pendingUpload {
+                UploadRetryContent(upload: upload, isBusy: viewModel.isSaving) {
+                    Task { await viewModel.retryUpload() }
+                }
+            }
         }
     }
 

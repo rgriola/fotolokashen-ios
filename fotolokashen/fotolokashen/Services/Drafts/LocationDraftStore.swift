@@ -152,6 +152,16 @@ final class LocationDraftStore {
         revision += 1
     }
 
+    /// Changes an existing draft only, so a deleted one is never recreated.
+    func update(_ content: LocationDraftContent, draftId: UUID, ownerId: Int) {
+        guard record(id: draftId, ownerId: ownerId) != nil else { return }
+        do {
+            try save(content, draftId: draftId, ownerId: ownerId, submissionStartedAt: nil)
+        } catch {
+            Log.persistence.error("Could not update location draft")
+        }
+    }
+
     func setSubmissionStarted(_ date: Date?, draftId: UUID, ownerId: Int) {
         guard let record = record(id: draftId, ownerId: ownerId) else { return }
         record.submissionStartedAt = date
