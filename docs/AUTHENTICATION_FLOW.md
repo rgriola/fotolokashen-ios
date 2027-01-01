@@ -1,6 +1,6 @@
 # iOS Authentication Flow
 
-Updated December 31, 2026, 16:50 EST.
+Updated December 31, 2026, 18:58 EST.
 
 > How the Fotolokashen iOS app authenticates via OAuth 2.0 PKCE, handles email verification, and manages deep links.
 >
@@ -101,9 +101,10 @@ yet been explicitly confirmed.
 
 - Initial session restoration gates interactive authentication. Keychain read/access failures are
   not treated as missing credentials and preserve the existing session state.
-- If refresh fails because of a network/server problem, stored tokens are retained; the user stays
-  authenticated only when the cached access token is still unexpired. Unrecoverable auth failures
-  clear credentials and the authenticated user state.
+- If refresh fails because of a network/server problem or malformed response, stored tokens are
+  retained and the session remains authenticated even when the cached access token is expired,
+  while consent remains closed and retry continues. Unrecoverable auth failures clear credentials
+  and the authenticated user state.
 - Interactive authentication can start only after restoration finishes, while signed out, and when
   no auth loading, browser attempt, or email-verification operation is active.
 - Browser completion is owned by its specific active attempt. Stale completions and external OAuth
@@ -124,9 +125,11 @@ Both explicit toggles are required before **Agree and Continue** submits them to
 The consent state is checking, required, allowed, or unavailable. Missing consent values require
 agreement; missing profile fields or a failed check make consent unavailable. A server rejection
 requiring current terms also returns the state to required. A session that was never allowed shows
-the consent screen while unavailable, which offers Retry without signing the user out; Sign Out and
-Delete Account remain available. See [API.md](API.md#legal-consent)
-for the checks and endpoint contract.
+the consent screen while unavailable, which offers Retry without signing the user out; only Sign Out
+is available there. Account deletion is in Profile > Settings. A definitive 401 after the
+refresh-and-retry flow invokes session cleanup and displays a sign-in message. Transient, server,
+and malformed-response failures preserve the session. See [API.md](API.md#legal-consent) for the
+checks and endpoint contract.
 
 ### Unsaved location drafts
 

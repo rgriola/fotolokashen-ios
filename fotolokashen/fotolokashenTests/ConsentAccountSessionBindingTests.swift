@@ -155,28 +155,6 @@ final class ConsentAccountSessionBindingTests: XCTestCase {
         XCTAssertNil(try KeychainService.shared.getRefreshToken())
     }
 
-    func testDeletionFailureSurvivesSignOutButNotNewAuthentication() async throws {
-        let service = AuthService()
-        if service.isRestoringInitialSession {
-            let done = expectation(description: "Initial restore completed")
-            let waiter = ObservationWaiter(service, \.isRestoringInitialSession, fulfilling: done) { !$0 }
-            await fulfillment(of: [done], timeout: 2)
-            waiter.cancel()
-        }
-        service.isAuthenticated = true
-        let identity = service.authenticationIdentity
-        let failure = ConsentDeletionFailure(kind: .failed, authenticationIdentity: identity)
-
-        service.advanceSessionGeneration()
-        service.isAuthenticated = false
-        XCTAssertTrue(failure.applies(to: service.authenticationIdentity))
-
-        service.isAuthenticated = true
-        XCTAssertNotEqual(service.authenticationIdentity, identity)
-        XCTAssertFalse(failure.applies(to: service.authenticationIdentity))
-        service.isAuthenticated = false
-        XCTAssertFalse(failure.applies(to: service.authenticationIdentity))
-    }
 }
 
 @MainActor
