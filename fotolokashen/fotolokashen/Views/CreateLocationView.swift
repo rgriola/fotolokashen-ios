@@ -14,6 +14,7 @@ struct CreateLocationView: View {
     @State private var viewModel: CreateLocationViewModel
     @State private var photoViewModel = PhotoPickerViewModel()
     @State private var placeSearchService = MapPlaceSearchService()
+    @FocusState private var isPlaceSearchFocused: Bool
     @State private var mapPosition: MapCameraPosition = .automatic
     @State private var searchSelectionID: UUID?
     @State private var placeSelectionError: String?
@@ -120,6 +121,7 @@ struct CreateLocationView: View {
                 }
                 saveSection
             }
+            .scrollDismissesKeyboard(.immediately)
             .navigationTitle("Create Location")
             .navigationBarTitleDisplayMode(.inline)
             .onChange(of: placeSearchService.queryFragment) { _, _ in
@@ -616,12 +618,21 @@ private extension CreateLocationView {
                     .frame(height: 240)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay(alignment: .top) {
-                        MapPlaceSearchOverlay(searchService: placeSearchService) { suggestion in
+                        MapPlaceSearchOverlay(
+                            searchService: placeSearchService,
+                            isSearchFieldFocused: $isPlaceSearchFocused
+                        ) { suggestion in
                             resolvePlace(suggestion)
                         }
                         .padding(.top, 8)
                     }
                     .onTapGesture(coordinateSpace: .local) { point in
+                        // The first tap only closes an open search, so it can't move the pin by accident.
+                        if isPlaceSearchFocused || !placeSearchService.queryFragment.isEmpty {
+                            isPlaceSearchFocused = false
+                            placeSearchService.clear()
+                            return
+                        }
                         guard let coordinate = proxy.convert(point, from: .local) else { return }
                         selectMapCoordinate(coordinate)
                     }

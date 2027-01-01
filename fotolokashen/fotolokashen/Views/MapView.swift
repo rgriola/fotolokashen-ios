@@ -38,6 +38,7 @@ struct MapView: View {
         try await FollowService.shared.getFriendsLocations()
     }
     @State private var placeSearchService = MapPlaceSearchService()
+    @FocusState private var isPlaceSearchFocused: Bool
     @State private var searchedPlacePin: SearchedPlacePin?
     @State private var searchResolutionID: UUID?
     
@@ -78,7 +79,10 @@ struct MapView: View {
                 .accessibilityHint("Explore map locations, or switch to Spots to browse and open them in a list.")
                 .ignoresSafeArea()
                 .overlay(alignment: .top) {
-                    MapPlaceSearchOverlay(searchService: placeSearchService) { suggestion in
+                    MapPlaceSearchOverlay(
+                        searchService: placeSearchService,
+                        isSearchFieldFocused: $isPlaceSearchFocused
+                    ) { suggestion in
                         let id = UUID()
                         searchResolutionID = id
                         Task { await resolveSearchSelection(suggestion, id: id) }

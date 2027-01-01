@@ -2,6 +2,14 @@
 
 All notable changes to Fotolokashen iOS are documented in this file.
 
+## [Unreleased] - Place search keyboard
+
+Updated December 31, 2026, 19:10 EST.
+
+### Fixed
+
+- Place search now has a Cancel button. In Create Location, tapping the map or scrolling the form also closes the keyboard.
+
 ## [Unreleased] - Location drafts
 
 Updated December 31, 2026, 16:50 EST.
