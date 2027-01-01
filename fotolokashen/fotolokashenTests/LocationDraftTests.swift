@@ -22,6 +22,25 @@ final class LocationDraftTests: XCTestCase {
         return PipelinePhoto(source: .camera, image: image, exif: EXIFMetadata(latitude: 40.7, longitude: -74))
     }
 
+    func testDraftDisplayTitleUsesNameThenAddressThenPlaceholder() {
+        var form = LocationDraftForm()
+        XCTAssertEqual(form.displayTitle, "Title TBD")
+        form.address = GeocodedAddress(
+            placeId: "pier", formattedAddress: "123 Pier Road",
+            streetNumber: nil, street: nil, city: nil, state: nil, zipcode: nil
+        )
+        form.name = " \n"
+        XCTAssertEqual(form.displayTitle, "123 Pier Road")
+        form.name = "Pier"
+        XCTAssertEqual(form.displayTitle, "Pier")
+        form.name = ""
+        form.address = GeocodedAddress(
+            placeId: "pier", formattedAddress: " ",
+            streetNumber: nil, street: nil, city: nil, state: nil, zipcode: nil
+        )
+        XCTAssertEqual(form.displayTitle, "Title TBD")
+    }
+
     private func content(name: String, photos: [PipelinePhoto]) -> LocationDraftContent {
         let viewModel = CreateLocationViewModel(photoLocation: CLLocation(latitude: 40.7, longitude: -74))
         viewModel.locationName = name

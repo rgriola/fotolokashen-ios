@@ -128,7 +128,7 @@ struct LegalConsentView: View {
                 }
             } else if !checking && authService.legalConsentState == .unavailable {
                 Section {
-                    Text("Consent could not be confirmed. Check your connection and try again. You have not been signed out.")
+                    Text("Fotolokashen could not confirm your session status. Retry or Sign Out.")
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityFocused($focusedElement, equals: .status)
                         .accessibilityIdentifier("consent.unavailable")

@@ -5,6 +5,7 @@
 //  Entry points for resuming or deleting unsaved location drafts.
 //
 
+import Kingfisher
 import SwiftUI
 
 /// Row shown on Spots while the signed-in account has drafts.
@@ -72,7 +73,7 @@ struct LocationDraftsView: View {
                         }
                     }
                 } footer: {
-                    Text("Drafts are stored only on this device and are visible only to your account. Swipe to delete.")
+                    Text("Drafts are stored on your device only. Swipe to delete.")
                 }
             }
             .overlay {
@@ -96,10 +97,9 @@ struct LocationDraftsView: View {
     }
 
     private func row(for draft: LocationDraft) -> some View {
-        let name = draft.content.form.name
         let photoCount = draft.content.photos.count
         return VStack(alignment: .leading, spacing: 4) {
-            Text(name.isEmpty ? "Untitled location" : name)
+            Text(draft.content.form.displayTitle)
                 .foregroundStyle(Color.primary)
             Text("\(photoCount) \(photoCount == 1 ? "photo" : "photos") · \(draft.updatedAt.formatted(date: .abbreviated, time: .shortened))")
                 .font(.caption)
@@ -109,7 +109,39 @@ struct LocationDraftsView: View {
                     .font(.caption)
                     .foregroundStyle(Color.orange)
             }
+            if photoCount > 0 {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 64))], alignment: .leading, spacing: 8) {
+                    ForEach(draft.content.photos) { photo in
+                        thumbnail(for: photo, in: draft)
+                    }
+                }
+                .padding(.top, 4)
+            }
         }
+    }
+
+    private func thumbnail(for photo: LocationDraftPhoto, in draft: LocationDraft) -> some View {
+        let url = LocationDraftStore.shared.photoURL(photo.id, draftId: draft.id, ownerId: draft.ownerId)
+        return KFImage(source: .provider(LocalFileImageDataProvider(fileURL: url)))
+            .setProcessor(DownsamplingImageProcessor(size: CGSize(width: 80, height: 80)))
+            .cacheMemoryOnly()
+            .resizable()
+            .placeholder { ProgressView().accessibilityLabel("Loading draft photo") }
+            .onFailure { _ in
+                dlog("LocationDraftsView", "Draft thumbnail could not be loaded")
+            }
+            .onFailureView {
+                Image(systemName: AppIcons.photo)
+                    .foregroundStyle(Color.secondary)
+                    .accessibilityLabel("Draft photo unavailable")
+            }
+            .scaledToFill()
+            .frame(height: 64)
+            .frame(maxWidth: .infinity)
+            .clipped()
+            .background(Color(.secondarySystemBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .accessibilityLabel(photo.caption?.isEmpty == false ? photo.caption ?? "Draft photo" : "Draft photo")
     }
 }
 
@@ -138,7 +170,7 @@ private struct ResumeDraftPrompt: ViewModifier {
                 }
                 Button("Not Now", role: .cancel) {}
             } message: { _ in
-                Text("You have a location that wasn't saved. You can also find it later on Spots.")
+                Text("A location was not saved. Manage them in My Spots.")
             }
             .sheet(item: $resumed) { draft in
                 CreateLocationView(draft: draft) { location in
