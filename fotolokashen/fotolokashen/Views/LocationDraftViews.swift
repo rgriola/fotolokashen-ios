@@ -31,10 +31,14 @@ struct LocationDraftsBanner: View {
                             .accessibilityHidden(true)
                     }
                     .font(.subheadline)
+                    .foregroundStyle(Color.brand)
                     .padding(.horizontal)
                     .padding(.vertical, 8)
+                    .frame(minHeight: 44)
+                    .background(Color.brand.opacity(0.12))
+                    .contentShape(Rectangle())
                 }
-                .tint(.brand)
+                .buttonStyle(.plain)
             }
         }
         .sheet(isPresented: $showingDrafts) {

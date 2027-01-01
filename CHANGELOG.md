@@ -2,6 +2,15 @@
 
 All notable changes to Fotolokashen iOS are documented in this file.
 
+## [Unreleased] - Drafts button
+
+Updated December 31, 2026, 19:38 EST.
+
+### Fixed
+
+- The unsaved-drafts button on Spots now responds across its entire row, including the blank space between the label and chevron, with a minimum 44-point tap target.
+- A subtle brand-colored background distinguishes the drafts row from the surrounding content.
+
 ## [Unreleased] - Google place search
 
 Updated December 31, 2026, 19:30 EST.
