@@ -55,6 +55,13 @@ nonisolated struct LocationDraftForm: Codable, Equatable {
     var photoCoordinate: DraftCoordinate?
     var address: GeocodedAddress?
 
+    var displayTitle: String {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty { return title }
+        let fallback = address?.formattedAddress.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return fallback.isEmpty ? "Title TBD" : fallback
+    }
+
     /// True when the user typed or chose something worth keeping without photos.
     var hasUserInput: Bool {
         let text = [

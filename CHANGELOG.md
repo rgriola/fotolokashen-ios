@@ -2,6 +2,15 @@
 
 All notable changes to Fotolokashen iOS are documented in this file.
 
+## [Unreleased] - Draft list previews
+
+Updated December 31, 2026, 19:47 EST.
+
+### Added
+
+- Draft list entries show local photo thumbnails below their details.
+- Drafts without a title display their location address, or "Title TBD" when no address is available. This does not change the saved form.
+
 ## [Unreleased] - Drafts button
 
 Updated December 31, 2026, 19:38 EST.
