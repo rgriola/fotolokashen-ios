@@ -10,12 +10,17 @@ import SwiftUI
 // 3. No VoiceOver announcements when search results load or are empty.
 struct PeopleSearchView: View {
     @Environment(AuthService.self) private var authService
+    @Environment(NetworkMonitor.self) private var networkMonitor
+    @Environment(\.scenePhase) private var scenePhase
+    @AccessibilityFocusState private var requestsButtonFocused: Bool
     private let followService = FollowService.shared
+    private let followRequestBadge = FollowRequestBadgeState.shared
     @State private var selectedTab = 0
     @State private var approvalEnabled = false
     @State private var approvalCheckFailed = false
     @State private var showRequests = false
     @State private var approvalError: String?
+    @State private var availabilityCheckID = UUID()
 
     var body: some View {
         NavigationStack {
@@ -47,7 +52,19 @@ struct PeopleSearchView: View {
             .toolbar {
                 if approvalEnabled {
                     ToolbarItem(placement: .primaryAction) {
-                        Button("Requests") { showRequests = true }
+                        Button {
+                            showRequests = true
+                        } label: {
+                            if let count = followRequestBadge.count, count > 0 {
+                                Text("Requests (\(count))")
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                Text("Requests")
+                            }
+                        }
+                        .accessibilityLabel(requestsAccessibilityLabel)
+                        .accessibilityHint("Shows pending follow requests.")
+                        .accessibilityFocused($requestsButtonFocused)
                     }
                 } else if approvalCheckFailed {
                     ToolbarItem(placement: .primaryAction) {
@@ -57,7 +74,9 @@ struct PeopleSearchView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showRequests) {
+            .sheet(isPresented: $showRequests, onDismiss: {
+                requestsButtonFocused = true
+            }) {
                 NavigationStack {
                     FollowRequestsView()
                         .toolbar {
@@ -67,7 +86,7 @@ struct PeopleSearchView: View {
                         }
                 }
             }
-            .task(id: authService.currentUser?.username) {
+            .task(id: availabilityKey) {
                 await checkApprovalAvailability()
             }
             .alert("Unable to check follow requests", isPresented: Binding(
@@ -82,13 +101,69 @@ struct PeopleSearchView: View {
 
     }
 
+    private var requestsAccessibilityLabel: String {
+        guard let count = followRequestBadge.count, count > 0 else { return "Requests" }
+        return count == 1 ? "Requests, 1 pending follow request"
+            : "Requests, \(count) pending follow requests"
+    }
+
+    private struct AvailabilityKey: Equatable {
+        let allowed: Bool
+        let username: String?
+        let session: UUID
+        let owner: UUID
+        let identity: UUID
+        let connectivity: UUID
+    }
+
+    private var availabilityKey: AvailabilityKey {
+        AvailabilityKey(
+            allowed: scenePhase == .active && networkMonitor.isConnected &&
+                authService.isProtectedWorkAllowed(authService.requestContext()),
+            username: authService.currentUser?.username,
+            session: authService.sessionGeneration,
+            owner: authService.ownerGeneration,
+            identity: authService.authenticationIdentity,
+            connectivity: networkMonitor.connectivityGeneration
+        )
+    }
+
     private func checkApprovalAvailability() async {
+        let id = UUID()
+        availabilityCheckID = id
         approvalEnabled = false
         approvalCheckFailed = false
-        guard let username = authService.currentUser?.username else { return }
+        let key = availabilityKey
+        let context = authService.requestContext()
+        guard key.allowed, let username = key.username, !Task.isCancelled,
+              APIClient.isRegisteredTokenRefresher(authService) else { return }
         do {
-            approvalEnabled = try await followService.getFollowStatus(username: username).approvalRequired == true
+            let status = try await APIClient.$originatingSession.withValue(context.session) {
+                try await APIClient.$originatingRequestContext.withValue(context) {
+                    try await followService.getFollowStatus(username: username)
+                }
+            }
+            guard availabilityCheckID == id, availabilityKey == key,
+                  APIClient.isRegisteredTokenRefresher(authService),
+                  authService.isProtectedWorkAllowed(context) else { return }
+            guard !Task.isCancelled else {
+                followRequestBadge.recordFailure(.availability, authService: authService)
+                return
+            }
+            approvalEnabled = status.approvalRequired == true
+            if approvalEnabled {
+                if followRequestBadge.clearFailure(.availability, authService: authService) {
+                    Task { await followRequestBadge.refresh(authService: authService) }
+                }
+            } else {
+                followRequestBadge.recordFailure(.availability, authService: authService)
+            }
         } catch {
+            guard availabilityCheckID == id, availabilityKey == key,
+                  APIClient.isRegisteredTokenRefresher(authService),
+                  authService.isProtectedWorkAllowed(context) else { return }
+            followRequestBadge.recordFailure(.availability, authService: authService)
+            guard !Task.isCancelled else { return }
             approvalCheckFailed = true
             approvalError = error.localizedDescription
         }
@@ -487,12 +562,22 @@ private struct MyFollowersTab: View {
 }
 
 private struct FollowRequestsView: View {
+    @Environment(AuthService.self) private var authService
+    @Environment(NetworkMonitor.self) private var networkMonitor
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let followService = FollowService.shared
+    private let followRequestBadge = FollowRequestBadgeState.shared
     @State private var requests: [IncomingFollowRequest] = []
     @State private var nextCursor: Int?
     @State private var isLoading = false
-    @State private var resolvingID: Int?
+    @State private var resolution: Resolution?
     @State private var errorMessage: String?
+
+    private struct Resolution: Equatable {
+        let id: Int
+        let approve: Bool
+    }
 
     var body: some View {
         List {
@@ -506,18 +591,29 @@ private struct FollowRequestsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("@\(request.requester.username)")
                         .font(.headline)
-                    HStack {
+                        .fixedSize(horizontal: false, vertical: true)
+                    let layout = dynamicTypeSize >= .accessibility1
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                        : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
                         Button("Approve") {
-                            Task { await resolve(request, approve: true) }
+                            startResolution(Resolution(id: request.id, approve: true))
                         }
                         .buttonStyle(.borderedProminent)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .accessibilityLabel("Approve follow request from @\(request.requester.username)")
+                        .accessibilityHint("Approves this follow request.")
                         Button("Reject", role: .destructive) {
-                            Task { await resolve(request, approve: false) }
+                            startResolution(Resolution(id: request.id, approve: false))
                         }
                         .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .accessibilityLabel("Reject follow request from @\(request.requester.username)")
+                        .accessibilityHint("Rejects this follow request.")
                     }
-                    .disabled(resolvingID != nil)
+                    .disabled(resolution != nil)
                 }
+                .accessibilityElement(children: .contain)
             }
             if nextCursor != nil {
                 Button("Load More") {
@@ -535,29 +631,106 @@ private struct FollowRequestsView: View {
         .refreshable { await loadPage(reset: true) }
     }
 
+    private func startResolution(_ action: Resolution) {
+        guard resolution == nil else { return }
+        resolution = action
+        // Dismissing and reopening the sheet must neither cancel nor restart
+        // a mutation whose server outcome is still pending.
+        Task {
+            await resolve(action)
+            if resolution == action { resolution = nil }
+        }
+    }
+
     private func loadPage(reset: Bool) async {
         guard !isLoading else { return }
+        let context = authService.requestContext()
+        let owner = authService.ownerGeneration
+        let identity = authService.authenticationIdentity
+        let connectivity = networkMonitor.connectivityGeneration
+        let requestsRevision = followRequestBadge.requestsRevision
+        guard scenePhase == .active, networkMonitor.isConnected,
+              APIClient.isRegisteredTokenRefresher(authService),
+              authService.isProtectedWorkAllowed(context), !Task.isCancelled else { return }
         isLoading = true
         defer { isLoading = false }
         do {
-            let page = try await followService.getFollowRequests(cursor: reset ? nil : nextCursor)
+            let page = try await APIClient.$originatingSession.withValue(context.session) {
+                try await APIClient.$originatingRequestContext.withValue(context) {
+                    try await followService.getFollowRequests(cursor: reset ? nil : nextCursor)
+                }
+            }
+            guard scenePhase == .active, networkMonitor.isConnected,
+                  networkMonitor.connectivityGeneration == connectivity,
+                  followRequestBadge.requestsRevision == requestsRevision,
+                  authService.ownerGeneration == owner, authService.authenticationIdentity == identity,
+                  APIClient.isRegisteredTokenRefresher(authService),
+                  authService.isProtectedWorkAllowed(context) else { return }
+            guard !Task.isCancelled else {
+                followRequestBadge.recordFailure(.requests, authService: authService)
+                return
+            }
             requests = reset ? page.requests : requests + page.requests
             nextCursor = page.nextCursor
             errorMessage = nil
+            if followRequestBadge.clearFailure(.requests, authService: authService) {
+                Task { await followRequestBadge.refresh(authService: authService) }
+            }
         } catch {
+            guard scenePhase == .active, networkMonitor.isConnected,
+                  networkMonitor.connectivityGeneration == connectivity,
+                  followRequestBadge.requestsRevision == requestsRevision,
+                  authService.ownerGeneration == owner, authService.authenticationIdentity == identity,
+                  APIClient.isRegisteredTokenRefresher(authService),
+                  authService.isProtectedWorkAllowed(context) else { return }
+            followRequestBadge.recordFailure(.requests, authService: authService)
+            guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
 
-    private func resolve(_ request: IncomingFollowRequest, approve: Bool) async {
-        guard resolvingID == nil else { return }
-        resolvingID = request.id
-        defer { resolvingID = nil }
+    private func resolve(_ action: Resolution) async {
+        let context = authService.requestContext()
+        let owner = authService.ownerGeneration
+        let identity = authService.authenticationIdentity
+        let connectivity = networkMonitor.connectivityGeneration
+        guard scenePhase == .active, networkMonitor.isConnected,
+              authService.isProtectedWorkAllowed(context), !Task.isCancelled,
+              let token = followRequestBadge.beginMutation(authService: authService) else { return }
+
+        let result: Result<Void, Error>
         do {
-            try await followService.resolveFollowRequest(id: request.id, approve: approve)
-            requests.removeAll { $0.id == request.id }
-            errorMessage = nil
+            try await APIClient.$originatingSession.withValue(context.session) {
+                try await APIClient.$originatingRequestContext.withValue(context) {
+                    try await followService.resolveFollowRequest(id: action.id, approve: action.approve)
+                }
+            }
+            result = .success(())
         } catch {
+            result = .failure(error)
+        }
+        let current = !Task.isCancelled && scenePhase == .active && networkMonitor.isConnected &&
+              networkMonitor.connectivityGeneration == connectivity &&
+              authService.ownerGeneration == owner && authService.authenticationIdentity == identity &&
+              APIClient.isRegisteredTokenRefresher(authService) &&
+              authService.isProtectedWorkAllowed(context)
+        let succeeded: Bool
+        if case .success = result {
+            succeeded = current
+        } else {
+            succeeded = false
+        }
+        let canRefresh = followRequestBadge.endMutation(token, succeeded: succeeded, authService: authService)
+        guard current else { return }
+        switch result {
+        case .success:
+            requests.removeAll { $0.id == action.id }
+            errorMessage = nil
+            followRequestBadge.clearFailure(.requests, authService: authService)
+            if canRefresh {
+                Task { await followRequestBadge.refresh(authService: authService) }
+            }
+        case .failure(let error):
             errorMessage = error.localizedDescription
         }
     }

@@ -397,6 +397,7 @@ private struct CheckEmailSheet: View {
 struct LoggedInView: View {
     @Environment(AuthService.self) private var authService
     private let locationStore = LocationStore.shared
+    private let followRequestBadge = FollowRequestBadgeState.shared
     @Environment(DeepLinkManager.self) private var deepLinkManager
     @Environment(ShareMapFlow.self) private var shareMap
     @State private var selectedTab = 0
@@ -415,6 +416,18 @@ struct LoggedInView: View {
     /// the camera keeps its own rotation handling.
     private func updateOrientationLock() {
         AppOrientation.setPortraitLocked(selectedTab == 1 && !showingCamera)
+    }
+
+    private var peopleTabAccessibilityValue: Text {
+        guard let count = followRequestBadge.count else {
+            return Text("")
+        }
+        if count == 0 {
+            return Text("No pending follow requests")
+        }
+        return count == 1
+            ? Text("1 pending follow request")
+            : Text("\(count) pending follow requests")
     }
 
     var body: some View {
@@ -445,6 +458,9 @@ struct LoggedInView: View {
                 .tabItem {
                     Label("People", systemImage: AppIcons.people)
                 }
+                .badge(followRequestBadge.count ?? 0)
+                .accessibilityLabel("People")
+                .accessibilityValue(peopleTabAccessibilityValue)
                 .tag(3)
 
             // Profile

@@ -76,6 +76,11 @@ nonisolated final class APIClient: Sendable {
         tokenRefresher = refresher
     }
 
+    @MainActor
+    static func isRegisteredTokenRefresher(_ refresher: TokenRefreshing) -> Bool {
+        tokenRefresher === refresher
+    }
+
     /// Attempt one token refresh, propagating transient failures to the caller.
     @MainActor
     static func refreshForRetry(staleAccessToken: String?, context: AuthRequestContext?) async throws {
