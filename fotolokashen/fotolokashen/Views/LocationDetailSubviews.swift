@@ -16,6 +16,7 @@ struct PhotoGallerySection: View {
     @Binding var selectedPhotoIndex: Int
     @Binding var showingFullScreenGallery: Bool
     let currentPhotoRevision: () -> UInt64
+    var cacheOwnerId: Int?
     var imageSource: (DetailPhoto) -> Source? = { photo in
         photo.galleryURL.map { .network($0) }
     }
@@ -81,8 +82,8 @@ struct PhotoGallerySection: View {
                                 isPresented: $showingFullScreenGallery
                             )
                         } label: {
-                            KFImage(source: imageSource(photo))
-                                .cacheMemoryOnly()
+                            KFImage(source: OwnerPhotoCache.detailSource(photo, original: imageSource(photo), ownerId: cacheOwnerId))
+                                .ownerCache(cacheOwnerId)
                                 .resizable()
                                 .placeholder {
                                     ZStack {
@@ -241,6 +242,7 @@ struct PhotoGalleryFullScreen: View {
     @Binding var selectedIndex: Int
     @Binding var isPresented: Bool
     let currentPhotoRevision: () -> UInt64
+    var cacheOwnerId: Int?
     var imageSource: (DetailPhoto) -> Source? = { photo in
         photo.fullURL.map { .network($0) }
     }
@@ -276,8 +278,8 @@ struct PhotoGalleryFullScreen: View {
                 TabView(selection: selection) {
                     ForEach(Array(photos.enumerated()), id: \.element.id) { index, photo in
                         // Full-screen uses the full variant URL for highest quality
-                        KFImage(source: imageSource(photo))
-                            .cacheMemoryOnly()
+                        KFImage(source: OwnerPhotoCache.detailSource(photo, original: imageSource(photo), ownerId: cacheOwnerId))
+                            .ownerCache(cacheOwnerId)
                             .resizable()
                             .placeholder {
                                 ProgressView()

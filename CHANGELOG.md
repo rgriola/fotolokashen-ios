@@ -2,6 +2,23 @@
 
 All notable changes to Fotolokashen iOS are documented in this file.
 
+## [Unreleased] - Offline saved locations
+
+Updated January 1, 2027, 19:40 EST.
+
+### Added
+
+- Saved-location metadata persists in an owner-scoped SwiftData store, excluded from backup. Cached locations load immediately and refresh from the server when available.
+- Previously viewed saved-location photos use account-specific disk caches (200 MB per account, 30-day expiration). Rotating signed URLs share a stable local key while image transformations stay distinct.
+- Spots shows offline and cache-error notices. Offline copies are read-only; editing, deletion, and share management need a connection.
+- After a cold offline launch, Offline Spots provides local read-only browsing only when the saved refresh credential matches the account that populated the cache. It does not authenticate network requests or bypass the consent gate.
+- Account deletion removes that account's saved-location metadata and photo cache. Switching accounts or signing out hides the previous account's data.
+
+### Limitations
+
+- Photos must have been downloaded before going offline and may be evicted or expired. Offline galleries can use a downloaded lower-resolution variant.
+- This is not a full offline download feature. Google Maps, friends/public feeds, and server actions still require internet. Signing in for the first time requires internet.
+
 ## [Unreleased] - Recoverable photo uploads
 
 Updated December 31, 2026, 21:21 EST.

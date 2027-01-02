@@ -4,6 +4,13 @@ import SwiftUI
 /// Individual location card component matching the web app's photo-prominent design.
 /// Vertical layout: photo carousel on top, name/address/badge below, three-dot menu.
 struct LocationRow: View {
+    @Environment(AuthService.self) private var authService
+    private var photoCacheOwner: Int? {
+        guard !showAttribution,
+              LocationRepository.shared.ownerId == authService.currentUser?.id,
+              LocationRepository.shared.locations.contains(where: { $0.id == location.id }) else { return nil }
+        return authService.currentUser?.id
+    }
     let location: Location
     /// True for friend/public feed cards; also shows "Saved by @username" when known.
     /// Missing or unconfirmed visibility on these cards remains unknown.
@@ -24,7 +31,15 @@ struct LocationRow: View {
     /// All photo URLs from the location's photos array — optimized for card display
     private var photoURLs: [URL] {
         guard let photos = location.photos, !photos.isEmpty else { return [] }
-        return photos.compactMap { $0.cardURL }
+        return photos.compactMap {
+            if !NetworkMonitor.shared.isConnected, let ownerId = photoCacheOwner {
+                return OwnerPhotoCache.offlineURL(
+                    [$0.sizes?.card, $0.thumbnailUrl, $0.url, $0.sizes?.gallery, $0.sizes?.full],
+                    ownerId: ownerId
+                )
+            }
+            return $0.cardURL
+        }
     }
 
     // MARK: - Static Map URL
@@ -68,7 +83,7 @@ struct LocationRow: View {
 
                     Spacer()
 
-                    if canManageShareLinks {
+                    if canManageShareLinks && NetworkMonitor.shared.isConnected {
                         Button {
                             showingShareManagement = true
                         } label: {
@@ -147,8 +162,8 @@ struct LocationRow: View {
             // Multiple photos — swipeable carousel with tap-through for navigation
             TabView {
                 ForEach(Array(photoURLs.enumerated()), id: \.offset) { _, url in
-                    KFImage(url)
-                        .cacheMemoryOnly()
+                    KFImage(source: OwnerPhotoCache.source(.network(url), ownerId: photoCacheOwner))
+                        .ownerCache(photoCacheOwner)
                         .resizable()
                         .placeholder {
                             Rectangle()
@@ -169,8 +184,8 @@ struct LocationRow: View {
             .tabViewStyle(.page(indexDisplayMode: .automatic))
         } else if let firstURL = photoURLs.first {
             // Single photo
-            KFImage(firstURL)
-                .cacheMemoryOnly()
+            KFImage(source: OwnerPhotoCache.source(.network(firstURL), ownerId: photoCacheOwner))
+                .ownerCache(photoCacheOwner)
                 .resizable()
                 .placeholder {
                     Rectangle()
