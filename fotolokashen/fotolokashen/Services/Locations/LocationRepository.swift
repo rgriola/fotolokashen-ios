@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OSLog
 
 /// Owns the canonical list of the current user's saved locations and all
 /// CRUD operations against `LocationService`.
@@ -9,7 +10,7 @@ import Observation
 @Observable
 @MainActor
 final class LocationRepository {
-    static let shared = LocationRepository()
+    static let shared = LocationRepository(cache: SavedLocationCache.shared)
 
     // Location equality compares IDs only, so an ordinary observable array
     // setter can suppress visibility-only changes.
@@ -28,11 +29,18 @@ final class LocationRepository {
             withMutation(keyPath: \.locations) {
                 storedLocations = next
             }
+            persistLocations()
         }
     }
 
     var isLoading = false
     var errorMessage = ""
+    private(set) var cacheErrorMessage = ""
+    private(set) var cacheUpdatedAt: Date?
+    private(set) var isShowingCachedLocations = false
+    private(set) var ownerId: Int?
+    @ObservationIgnored private let cache: SavedLocationCache?
+    @ObservationIgnored private var restoringCache = false
 
     private let locationService: LocationService
     @ObservationIgnored private let config = ConfigLoader.shared
@@ -84,9 +92,48 @@ final class LocationRepository {
     @ObservationIgnored private var uncertainEditReadRevision: UInt64 = 0
     @ObservationIgnored private var detailReads: [VisibilityIdentity: UUID] = [:]
 
-    init(locationService: LocationService? = nil) {
+    init(locationService: LocationService? = nil, cache: SavedLocationCache? = nil) {
         // Construct inside MainActor init body to satisfy Swift 6 isolation.
         self.locationService = locationService ?? LocationService.shared
+        self.cache = cache
+    }
+
+    func activateOwner(_ id: Int?) {
+        guard ownerId != id else { return }
+        clear()
+        ownerId = id
+        guard let id, let cache else { return }
+        do {
+            guard let snapshot = try cache.load(ownerId: id) else { return }
+            restoringCache = true
+            locations = snapshot.locations
+            restoringCache = false
+            cacheUpdatedAt = snapshot.updatedAt
+            isShowingCachedLocations = true
+        } catch {
+            cacheErrorMessage = "Saved locations could not be restored from this device."
+            Log.persistence.error("Saved-location cache restoration failed")
+        }
+    }
+
+    private func persistLocations() {
+        guard !restoringCache, let ownerId, let cache else { return }
+        do {
+            try cache.save(storedLocations, ownerId: ownerId)
+            cacheErrorMessage = ""
+        } catch {
+            cacheErrorMessage = "Locations could not be stored for offline access."
+            Log.persistence.error("Saved-location cache write failed")
+        }
+
+    }
+
+    func cachePhotos(_ photos: [DetailPhoto], for locationId: Int) {
+        guard let index = locations.firstIndex(where: { $0.id == locationId }) else { return }
+        locations[index].photos = photos.map {
+            LocationPhoto(id: $0.id, imagekitFilePath: $0.imagekitFilePath, isPrimary: $0.isPrimary,
+                          url: $0.url, thumbnailUrl: $0.thumbnailUrl, sizes: $0.sizes, caption: $0.caption)
+        }
     }
 
     /// Fetch locations only if we don't have any (initial load).
@@ -98,7 +145,7 @@ final class LocationRepository {
         #endif
 
         guard !isLoading else { return }
-        guard locations.isEmpty else { return }
+        guard locations.isEmpty || isShowingCachedLocations else { return }
 
         await refreshLocations()
     }
@@ -106,6 +153,11 @@ final class LocationRepository {
     /// Force refresh locations (for pull-to-refresh or after creating new location).
     func refreshLocations() async {
         guard !isLoading else { return }
+        if cache != nil, !NetworkMonitor.shared.isConnected {
+            isShowingCachedLocations = true
+            errorMessage = "Offline. Only previously saved locations and downloaded photos are available."
+            return
+        }
 
         isLoading = true
         errorMessage = ""
@@ -122,6 +174,8 @@ final class LocationRepository {
             }
             guard isCurrentVisibilitySnapshot(snapshot) else { return }
             applyRefreshedLocations(refreshed, since: snapshot)
+            isShowingCachedLocations = false
+            cacheUpdatedAt = Date()
             #if DEBUG
             if config.enableDebugLogging {
                 dlog("LocationRepository", "Locations refreshed")
@@ -344,6 +398,10 @@ extension LocationRepository {
 
     /// Clear all data (for logout).
     func clear() {
+        ownerId = nil
+        cacheUpdatedAt = nil
+        cacheErrorMessage = ""
+        isShowingCachedLocations = false
         visibilityEpoch = UUID()
         visibilityStates.removeAll()
         insertionRevisions.removeAll()
@@ -821,10 +879,12 @@ extension LocationRepository {
         cache: ([Location]) throws -> Void
     ) async rethrows {
         let snapshot = visibilitySnapshot()
-        if locations.isEmpty {
+        if locations.isEmpty || isShowingCachedLocations {
             let refreshed = try await fetch()
             guard isCurrentVisibilitySnapshot(snapshot) else { return }
             applyRefreshedLocations(refreshed, since: snapshot)
+            isShowingCachedLocations = false
+            cacheUpdatedAt = Date()
         }
         try cache(locations)
     }

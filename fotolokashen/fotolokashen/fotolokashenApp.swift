@@ -106,7 +106,9 @@ struct AppRootView: View {
         #endif
         // Keep the presentation host stable while authentication/restoration changes.
         ZStack {
-            if authService.isRestoringInitialSession {
+            if !networkMonitor.isConnected && authService.currentUser == nil {
+                OfflineLocationsView()
+            } else if authService.isRestoringInitialSession {
                 SessionRestorationView()
             } else if authService.isAuthenticated {
                 if showsProtectedContent {

@@ -407,6 +407,9 @@ final class AuthService: TokenRefreshing {
     private(set) var authenticationIdentity = UUID()
     var currentUser: User? {
         didSet {
+            if currentUser?.id != oldValue?.id {
+                LocationRepository.shared.activateOwner(currentUser?.id)
+            }
             guard var user = currentUser, let previous = oldValue,
                   user.id == previous.id, user.createdAt == nil, previous.createdAt != nil else { return }
             user.preserveCreatedAt(from: previous)

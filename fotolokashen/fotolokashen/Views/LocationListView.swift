@@ -5,6 +5,7 @@ import UIKit
 /// Main view for displaying a list of saved locations
 struct LocationListView: View {
     @Environment(AuthService.self) private var authService
+    @Environment(NetworkMonitor.self) private var networkMonitor
     @Environment(\.scenePhase) private var scenePhase
     private let locationStore = LocationStore.shared
     @State private var listViewModel = LocationListViewModel()
@@ -42,6 +43,18 @@ struct LocationListView: View {
                 typeFilterBar
 
                 LocationDraftsBanner()
+                if !networkMonitor.isConnected || locationStore.repository.isShowingCachedLocations {
+                    Text("Offline copy: read-only. Only downloaded photos are available. Maps and shared locations need internet.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal)
+                }
+                if !locationStore.errorMessage.isEmpty && !locationStore.locations.isEmpty {
+                    Text(locationStore.errorMessage).font(.footnote).padding(.horizontal)
+                }
+                if !locationStore.repository.cacheErrorMessage.isEmpty {
+                    Text(locationStore.repository.cacheErrorMessage).font(.footnote).padding(.horizontal)
+                }
 
                 Group {
                     if locationStore.isLoading && locationStore.locations.isEmpty {
@@ -290,7 +303,7 @@ struct LocationListView: View {
                                         
                                     }
                                     .tint(Color.destructive)
-                                    .disabled(isDeleting)
+                                    .disabled(isDeleting || !networkMonitor.isConnected)
                                 }
                             }
                         }
@@ -335,7 +348,7 @@ struct LocationListView: View {
                                 Label("Delete", systemImage: AppIcons.delete)
                             }
                             .tint(Color.destructive)
-                            .disabled(isDeleting)
+                            .disabled(isDeleting || !networkMonitor.isConnected)
                         }
                     }
                 }

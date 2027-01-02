@@ -571,6 +571,11 @@ extension LocationDetailViewModel {
         }
 
         // Owner mode
+        if repository.ownerId != nil, !NetworkMonitor.shared.isConnected {
+            photos = DetailPhoto.fromLocationPhotos(currentLocation.photos ?? [])
+            isLoadingPhotos = false
+            return
+        }
         guard hasCurrentSession else {
             isLoadingPhotos = false
             return
@@ -585,6 +590,7 @@ extension LocationDetailViewModel {
                   appliedEditGeneration == editGeneration,
                   repository.isCurrentVisibilitySnapshot(session) else { return }
             photos = fetchedPhotos
+            repository.cachePhotos(fetchedPhotos, for: locationId)
             isLoadingPhotos = false
         } catch {
             guard !Task.isCancelled,

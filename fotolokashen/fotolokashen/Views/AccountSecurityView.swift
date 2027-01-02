@@ -183,8 +183,16 @@ struct AccountSecurityView: View {
         do {
             let ownerId = authService.currentUser?.id
             try await UserService.shared.deleteAccount()
-            if let ownerId { LocationDraftStore.shared.deleteAll(ownerId: ownerId) }
             LocationStore.shared.clear()
+            if let ownerId {
+                LocationDraftStore.shared.deleteAll(ownerId: ownerId)
+                do {
+                    try SavedLocationCache.shared.delete(ownerId: ownerId)
+                } catch {
+                    ErrorPresenter.shared.present(message: "Account deleted, but the local location cache could not be removed.")
+                }
+                await OwnerPhotoCache.delete(ownerId: ownerId)
+            }
             try? KeychainService.shared.clearTokens()
             authService.isAuthenticated = false
             authService.currentUser = nil

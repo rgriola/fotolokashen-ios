@@ -154,7 +154,7 @@ struct LocationDetailView: View {
 
     var body: some View {
         Group {
-            if isReadOnly || viewModel.hasVerifiedSavedLocationAccess {
+            if isReadOnly || viewModel.hasVerifiedSavedLocationAccess || canReadOfflineCopy {
                 detailContent
             } else if viewModel.isLoadingDetails || authService.legalConsentState == .checking {
                 ProgressView("Verifying location access…")
@@ -217,7 +217,7 @@ struct LocationDetailView: View {
             }
         }
         .task(id: projectionRefreshTaskID) {
-            guard !isReadOnly else { return }
+            guard !isReadOnly, networkMonitor.isConnected else { return }
             guard scenePhase == .active, authService.legalConsentState == .allowed,
                   !Task.isCancelled else { return }
             viewModel.activateSavedLocationAccessRefresh()
@@ -252,9 +252,22 @@ struct LocationDetailView: View {
 }
 
 extension LocationDetailView {
+    private var canReadOfflineCopy: Bool {
+        !isReadOnly && !networkMonitor.isConnected
+            && LocationRepository.shared.ownerId == authService.currentUser?.id
+            && authService.currentUser != nil
+            && LocationRepository.shared.locations.contains { $0.id == currentLocation.id }
+    }
+
     private var detailContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                if canReadOfflineCopy {
+                    Text("Offline copy. Connect to refresh, edit, or share. Only downloaded photos are available.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding()
+                }
 
                 // Photo Gallery with type badge overlay
                 PhotoGallerySection(
@@ -266,7 +279,8 @@ extension LocationDetailView {
                     isConnected: networkMonitor.isConnected,
                     selectedPhotoIndex: $selectedPhotoIndex,
                     showingFullScreenGallery: PhotoGalleryPresentationSession.presentedBinding($gallerySession),
-                    currentPhotoRevision: { viewModel.photoRevision }
+                    currentPhotoRevision: { viewModel.photoRevision },
+                    cacheOwnerId: isReadOnly ? nil : authService.currentUser?.id
                 )
 
                 // =============================================================
@@ -343,7 +357,7 @@ extension LocationDetailView {
         // ---------------------------------------------------------------------
         .toolbar {
             // OWNER MODE: Edit + Share buttons
-            if !isReadOnly && viewModel.hasVerifiedSavedLocationAccess {
+            if !isReadOnly && viewModel.hasVerifiedSavedLocationAccess && networkMonitor.isConnected {
                 ToolbarItem(placement: .primaryAction) {
                     HStack(spacing: 12) {
                         Button {
@@ -445,7 +459,8 @@ extension LocationDetailView {
                 photos: $viewModel.photos,
                 selectedIndex: $selectedPhotoIndex,
                 isPresented: session.binding($gallerySession),
-                currentPhotoRevision: { viewModel.photoRevision }
+                currentPhotoRevision: { viewModel.photoRevision },
+                cacheOwnerId: isReadOnly ? nil : authService.currentUser?.id
             )
             .id(session.id)
         }

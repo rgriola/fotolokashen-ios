@@ -85,7 +85,7 @@ struct LocationDraftsView: View {
                         }
                     }
                 } footer: {
-                    Text("Drafts are stored on your device only. Swipe to delete. Deleting a waiting upload keeps the saved location but discards its remaining photos.")
+                    Text("Drafts are device only. ")
                 }
             }
             .overlay {
