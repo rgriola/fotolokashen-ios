@@ -27,7 +27,7 @@ enum OwnerPhotoCache {
 
     static func source(_ source: Source?, ownerId: Int?) -> Source? {
         guard ownerId != nil, case .network(let resource) = source else { return source }
-        return .network(ImageResource(downloadURL: resource.downloadURL, cacheKey: key(resource.downloadURL)))
+        return .network(KF.ImageResource(downloadURL: resource.downloadURL, cacheKey: key(resource.downloadURL)))
     }
 
     static func offlineURL(_ values: [String?], ownerId: Int) -> URL? {
