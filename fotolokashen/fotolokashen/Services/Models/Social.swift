@@ -79,6 +79,7 @@ nonisolated struct FollowResponse: Codable {
 nonisolated struct FollowRequestPage: Decodable {
     let requests: [IncomingFollowRequest]
     let nextCursor: Int?
+    let totalCount: Int?
 }
 
 nonisolated struct IncomingFollowRequest: Decodable, Identifiable {

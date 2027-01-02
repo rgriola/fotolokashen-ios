@@ -2,6 +2,15 @@
 
 All notable changes to Fotolokashen iOS are documented in this file.
 
+## [Unreleased] - Incoming follow-request badge
+
+Updated 2027-01-01 20:04 EST.
+
+### Added
+
+- Incoming follow-request badges refresh through foreground polling and after resolving requests.
+- Unknown or unavailable counts stay hidden rather than appearing as zero; background, offline, and account/session changes invalidate stale counts.
+
 ## [Unreleased] - Offline saved locations
 
 Updated January 1, 2027, 19:40 EST.

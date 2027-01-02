@@ -17,7 +17,13 @@ final class NetworkMonitor {
     
     // MARK: - Observable Properties
     
-    var isConnected = true
+    var isConnected = true {
+        didSet {
+            if isConnected != oldValue { connectivityGeneration = UUID() }
+        }
+    }
+    /// Invalidates network-dependent state across a disconnect and reconnect.
+    private(set) var connectivityGeneration = UUID()
     var connectionType: NWInterface.InterfaceType?
     
     // MARK: - Properties

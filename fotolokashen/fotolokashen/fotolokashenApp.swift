@@ -224,6 +224,22 @@ struct AppRootView: View {
                   networkMonitor.isConnected else { return }
             await SyncService.shared.syncAll()
         }
+        .onChange(of: badgeWorkKey, initial: true) { _, key in
+            FollowRequestBadgeState.shared.setActive(key.allowed)
+        }
+        .task(id: badgeWorkKey) {
+            let key = badgeWorkKey
+            guard key.allowed, !Task.isCancelled else { return }
+            FollowRequestBadgeState.shared.setActive(true)
+            while !Task.isCancelled, badgeWorkKey == key {
+                await FollowRequestBadgeState.shared.refresh(authService: authService)
+                do {
+                    try await Task.sleep(for: .seconds(60))
+                } catch {
+                    return
+                }
+            }
+        }
         .onChange(of: networkMonitor.isConnected) { _, connected in
             if connected && authService.legalConsentState == .unavailable {
                 retryConsentCheck()
@@ -388,6 +404,16 @@ struct AppRootView: View {
         )
     }
 
+    private var badgeWorkKey: BadgeWorkKey {
+        BadgeWorkKey(
+            allowed: canAccessProtectedContent && scenePhase == .active && networkMonitor.isConnected,
+            session: authService.sessionGeneration,
+            owner: authService.ownerGeneration,
+            connectivity: networkMonitor.connectivityGeneration,
+            foregroundRevision: foregroundRevision
+        )
+    }
+
     private var showShareSignInInstruction: Bool {
         !authService.isRestoringInitialSession && !authService.isAuthenticated &&
             publicShare == nil && shareMap.intent?.sheetDismissed == true
@@ -450,6 +476,14 @@ struct AppRootView: View {
         let allowed: Bool
         let active: Bool
         let session: UUID
+        let foregroundRevision: Int
+    }
+
+    private struct BadgeWorkKey: Equatable {
+        let allowed: Bool
+        let session: UUID
+        let owner: UUID
+        let connectivity: UUID
         let foregroundRevision: Int
     }
 

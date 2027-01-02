@@ -408,6 +408,7 @@ final class AuthService: TokenRefreshing {
     var currentUser: User? {
         didSet {
             if currentUser?.id != oldValue?.id {
+                ownerGeneration = UUID()
                 LocationRepository.shared.activateOwner(currentUser?.id)
             }
             guard var user = currentUser, let previous = oldValue,
@@ -416,12 +417,14 @@ final class AuthService: TokenRefreshing {
             currentUser = user
         }
     }
+    /// Invalidates owner-scoped state even if the same owner is later restored.
+    private(set) var ownerGeneration = UUID()
     var isLoading = false
     var errorMessage: String?
     var awaitingVerification = false
     var awaitingPasswordReset = false
     private(set) var legalConsentState: LegalConsentState = .checking
-    @ObservationIgnored private var consentRevision = UUID()
+    private var consentRevision = UUID()
     @ObservationIgnored private var consentSubmissionID: UUID?
     private var consentAccountActionID: UUID?
     var accountActionInProgress: Bool { consentAccountActionID != nil }
@@ -565,6 +568,8 @@ final class AuthService: TokenRefreshing {
         checkAuthStatus(initial: true)
         setupSessionInvalidationObserver()
         APIClient.setTokenRefresher(self)
+        // A replacement auth service must not inherit another instance's badge.
+        FollowRequestBadgeState.shared.invalidate()
         #if DEBUG
         dlog("AuthService", "Initialization completed")
         #endif
