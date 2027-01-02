@@ -74,16 +74,31 @@ nonisolated struct LocationDraftForm: Codable, Equatable {
     }
 }
 
+/// Proof that a photo's file reached storage, kept until it is attached.
+nonisolated struct UploadReceipt: Codable, Equatable {
+    var upload: SecureUploadDetails
+    var stagedAt: Date
+}
+
 nonisolated struct LocationDraftPhoto: Codable, Equatable, Identifiable {
     let id: UUID
     var source: PhotoSource
     var exif: EXIFMetadata?
     var caption: String?
+    var receipt: UploadReceipt?
+}
+
+extension LocationDraftPhoto {
+    init(_ photo: PipelinePhoto) {
+        self.init(id: photo.id, source: photo.source, exif: photo.exifMetadata, caption: photo.caption)
+    }
 }
 
 nonisolated struct LocationDraftContent: Codable, Equatable {
     var form: LocationDraftForm
     var photos: [LocationDraftPhoto]
+    /// Set once the location exists; `photos` then holds only unconfirmed uploads.
+    var uploadLocationId: Int?
 
     var isWorthKeeping: Bool {
         !photos.isEmpty || form.hasUserInput

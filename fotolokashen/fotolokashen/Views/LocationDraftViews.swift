@@ -14,9 +14,11 @@ struct LocationDraftsBanner: View {
     @State private var showingDrafts = false
 
     var body: some View {
-        let count = authService.currentUser.map {
-            LocationDraftStore.shared.drafts(ownerId: $0.id).count
-        } ?? 0
+        let drafts = authService.currentUser.map {
+            LocationDraftStore.shared.drafts(ownerId: $0.id)
+        } ?? []
+        let count = drafts.count
+        let uploads = drafts.filter { $0.content.uploadLocationId != nil }.count
         Group {
             if count > 0 {
                 Button {
@@ -24,8 +26,8 @@ struct LocationDraftsBanner: View {
                 } label: {
                     HStack {
                         Label(
-                            count == 1 ? "1 unsaved draft" : "\(count) unsaved drafts",
-                            systemImage: "square.and.pencil"
+                            title(count: count, uploads: uploads),
+                            systemImage: uploads > 0 ? "arrow.up.circle" : "square.and.pencil"
                         )
                         Spacer()
                         Image(systemName: "chevron.right")
@@ -45,6 +47,16 @@ struct LocationDraftsBanner: View {
         .sheet(isPresented: $showingDrafts) {
             LocationDraftsView()
         }
+    }
+
+    private func title(count: Int, uploads: Int) -> String {
+        if uploads == 0 {
+            return count == 1 ? "1 unsaved draft" : "\(count) unsaved drafts"
+        }
+        if uploads == count {
+            return count == 1 ? "1 upload waiting" : "\(count) uploads waiting"
+        }
+        return "\(count) drafts and uploads"
     }
 }
 
@@ -73,7 +85,7 @@ struct LocationDraftsView: View {
                         }
                     }
                 } footer: {
-                    Text("Drafts are stored on your device only. Swipe to delete.")
+                    Text("Drafts are stored on your device only. Swipe to delete. Deleting a waiting upload keeps the saved location but discards its remaining photos.")
                 }
             }
             .overlay {
@@ -90,9 +102,7 @@ struct LocationDraftsView: View {
             }
         }
         .sheet(item: $resumed) { draft in
-            CreateLocationView(draft: draft) { location in
-                LocationStore.shared.addLocation(location)
-            }
+            DraftDestinationView(draft: draft)
         }
     }
 
@@ -104,7 +114,11 @@ struct LocationDraftsView: View {
             Text("\(photoCount) \(photoCount == 1 ? "photo" : "photos") · \(draft.updatedAt.formatted(date: .abbreviated, time: .shortened))")
                 .font(.caption)
                 .foregroundStyle(Color.secondary)
-            if draft.submissionStartedAt != nil {
+            if draft.content.uploadLocationId != nil {
+                Text("Location saved · waiting to upload")
+                    .font(.caption)
+                    .foregroundStyle(Color.orange)
+            } else if draft.submissionStartedAt != nil {
                 Text("Saving was interrupted")
                     .font(.caption)
                     .foregroundStyle(Color.orange)
@@ -160,22 +174,22 @@ private struct ResumeDraftPrompt: ViewModifier {
                 offered = LocationDraftStore.shared.drafts(ownerId: ownerId).first
             }
             .alert(
-                "Unsaved location",
+                "Unsaved work",
                 isPresented: Binding(get: { offered != nil }, set: { if !$0 { offered = nil } }),
                 presenting: offered
             ) { draft in
                 Button("Resume") { resumed = draft }
-                Button("Delete Draft", role: .destructive) {
+                Button(draft.content.uploadLocationId == nil ? "Delete Draft" : "Discard Photos", role: .destructive) {
                     LocationDraftStore.shared.delete(draftId: draft.id, ownerId: draft.ownerId)
                 }
                 Button("Not Now", role: .cancel) {}
-            } message: { _ in
-                Text("A location was not saved. Manage them in My Spots.")
+            } message: { draft in
+                Text(draft.content.uploadLocationId == nil
+                    ? "A location was not saved. Manage them in My Spots."
+                    : "Some photos were not uploaded. Manage them in My Spots.")
             }
             .sheet(item: $resumed) { draft in
-                CreateLocationView(draft: draft) { location in
-                    LocationStore.shared.addLocation(location)
-                }
+                DraftDestinationView(draft: draft)
             }
     }
 }
